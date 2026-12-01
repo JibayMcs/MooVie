@@ -628,6 +628,13 @@
     <string name="trailer_unmute">Activar el sonido</string>
     <string name="player_quality">Calidad</string>
     <string name="player_quality_auto">Automática</string>
+    <string name="player_source_title">Fuentes</string>
+    <string name="player_source_change">Cambiar de fuente</string>
+    <string name="player_source_hint">La reproducción continúa en la misma posición.</string>
+    <string name="player_source_switching">Abriendo la fuente…</string>
+    <string name="player_source_failed">Esta fuente no responde. El flujo actual sigue reproduciéndose.</string>
+    <string name="player_source_reverted">Este flujo no arranca: se vuelve a la fuente anterior.</string>
+    <string name="player_source_dead">No responde</string>
     <string name="details_download_best">Descargar en la mejor calidad</string>
     <string name="settings_update_prereleases">Recibir preversiones</string>
     <string name="settings_update_prereleases_help">Propone también las versiones de prueba («rc»), publicadas antes de la versión definitiva para ponerlas a prueba. Pueden contener fallos; desactivado, solo se proponen las versiones finales.</string>

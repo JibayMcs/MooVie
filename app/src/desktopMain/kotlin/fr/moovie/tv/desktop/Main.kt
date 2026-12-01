@@ -104,6 +104,8 @@ fun main() {
     // décide de ce que l'accueil affiche. Ici elle interroge le réseau
     // elle-même, faute d'équivalent système en JVM pure — voir Connectivity.
     Connectivity.start()
+    // Chargeur d'images unique, comme MooVieApp côté Android.
+    coil3.SingletonImageLoader.setSafe { ctx -> fr.moovie.tv.data.net.moovieImageLoaderBuilder(ctx).build() }
     // Même rôle que MooVieApp côté Android : applique la préférence DoH au
     // client d'extraction au démarrage puis à chaque changement de réglage.
     val settings = SettingsRepository()
@@ -504,6 +506,9 @@ private fun DesktopApp(
                         hoster = details.playingLink?.hoster.orEmpty(),
                         language = details.playingLink?.language.orEmpty(),
                         alternatives = details.playbackAlternatives(),
+                        sourceLinks = details.playbackSourceLinks(),
+                        sourceHeights = details.playbackSourceHeights(),
+                        sourceDead = details.playbackSourceDead(),
                     ),
                 )
             } finally {
@@ -670,6 +675,9 @@ private fun DesktopApp(
                         hoster = s.hoster,
                         language = s.language,
                         alternatives = s.alternatives,
+                        sourceLinks = s.sourceLinks,
+                        sourceHeights = s.sourceHeights,
+                        sourceDead = s.sourceDead,
                         subtitles = s.subtitles,
                         title = s.title,
                         subtitle = s.subtitle,

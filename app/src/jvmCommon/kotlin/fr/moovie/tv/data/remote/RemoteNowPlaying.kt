@@ -102,6 +102,13 @@ object RemoteNowPlaying {
     @Volatile
     private var seeker: ((Long) -> Unit)? = null
 
+    /** Cadence maximale de publication : le téléphone n'a pas besoin de plus. */
+    const val PUBLISH_INTERVAL_MS = 2_000L
+
+    /** Une publication est-elle due ? (jamais publié, ou intervalle écoulé) */
+    fun publishDue(lastAtMs: Long?, nowMs: Long): Boolean =
+        lastAtMs == null || nowMs - lastAtMs >= PUBLISH_INTERVAL_MS
+
     fun publish(now: NowPlaying) {
         _state.value = now
         // Retenu même après l'arrêt : c'est tout l'objet de [last].

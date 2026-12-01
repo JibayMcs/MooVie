@@ -4,6 +4,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -75,7 +77,13 @@ object CastPresence {
     }
 
     /**
-     * Balaye en boucle, tant que l'application est au premier plan.
+     * Balaye en boucle, **sauf pendant une suspension** ([suspendre]).
+     *
+     * L'écran de lecture TV et l'Activity en pause suspendent la veille : un
+     * balayage mDNS réveille la radio Wi-Fi et alloue, pour rien, pendant qu'un
+     * film joue ou que l'application n'est plus à l'écran. Le lecteur lance un
+     * unique balayage à son ouverture (voir MainActivity), ce qui suffit à son
+     * bouton Cast.
      *
      * ## Le défaut que ça corrige
      *
@@ -100,6 +108,7 @@ object CastPresence {
     suspend fun veille() {
         var passages = 0
         while (true) {
+            suspensions.first { it.isEmpty() }
             runCatching { refresh() }
             passages++
             delay(
@@ -110,6 +119,16 @@ object CastPresence {
                 },
             )
         }
+    }
+
+    private val suspensions = MutableStateFlow<Set<String>>(emptySet())
+
+    /**
+     * Met la veille en attente (ou la relance) au nom de [raison]. Elle ne
+     * repart que lorsque plus aucune raison n'est active.
+     */
+    fun suspendre(raison: String, actif: Boolean) {
+        suspensions.update { if (actif) it + raison else it - raison }
     }
 
     /** Vide la liste sans attendre — à l'oubli d'un réseau, par exemple. */

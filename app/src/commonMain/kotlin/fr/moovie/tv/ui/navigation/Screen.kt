@@ -1,5 +1,6 @@
 package fr.moovie.tv.ui.navigation
 
+import fr.moovie.tv.core.sources.model.EmbedLink
 import fr.moovie.tv.ui.catalog.CatalogSelection
 
 /** Destinations de l'app. Étendre au fur et à mesure (recherche, catalogue…). */
@@ -165,6 +166,15 @@ sealed interface Screen {
          * ainsi. Vide quand la lecture vient du disque.
          */
         val alternatives: List<AltSource> = emptyList(),
+        /**
+         * Toutes les sources connues du titre, toutes langues confondues : c'est
+         * la modale « Changer de source » du lecteur. Vide hors streaming.
+         */
+        val sourceLinks: List<EmbedLink> = emptyList(),
+        /** Hauteur mesurée par URL d'embed (zéro ou absente = inconnue). */
+        val sourceHeights: Map<String, Int> = emptyMap(),
+        /** URL d'embed dont la sonde a conclu qu'elle ne répond pas. */
+        val sourceDead: Set<String> = emptySet(),
         /** Piste audio préférée du flux (ISO 639-1), voir `PlayableStream.audioLanguage`. Null = défaut. */
         val audioLanguage: String? = null,
     ) : Screen

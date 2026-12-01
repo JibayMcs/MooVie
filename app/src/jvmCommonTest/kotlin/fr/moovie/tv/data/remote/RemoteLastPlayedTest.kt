@@ -3,7 +3,9 @@ package fr.moovie.tv.data.remote
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 /**
  * Ce que le téléviseur retient après avoir cessé de jouer.
@@ -57,5 +59,12 @@ class RemoteLastPlayedTest {
 
         assertEquals(last, RemoteState(lastPlayed = last).lastPlayed)
         assertNull(RemoteState().lastPlayed, "un téléviseur d'avant cette version n'en envoie pas")
+    }
+
+    @Test
+    fun publicationLimitedToTwoSeconds() {
+        assertTrue(RemoteNowPlaying.publishDue(null, 0))
+        assertFalse(RemoteNowPlaying.publishDue(1_000, 2_999))
+        assertTrue(RemoteNowPlaying.publishDue(1_000, 3_000))
     }
 }

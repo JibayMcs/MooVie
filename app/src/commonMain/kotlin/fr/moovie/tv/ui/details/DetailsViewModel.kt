@@ -9,6 +9,7 @@ import fr.moovie.tv.data.settings.StreamLanguage
 import fr.moovie.tv.data.settings.currentTmdbLanguage
 import fr.moovie.tv.core.sources.model.EmbedLink
 import fr.moovie.tv.core.sources.model.MediaRef
+import fr.moovie.tv.core.sources.usecase.dedupeByUrl
 import fr.moovie.tv.core.sources.usecase.keepSupportedHosters
 import fr.moovie.tv.core.watch.EpisodeRef
 import fr.moovie.tv.core.watch.episodeToResume
@@ -637,7 +638,7 @@ class DetailsViewModel : ViewModel() {
                         "movie:$tmdbId",
                         TitleMeta(
                             title = it.details.title,
-                            imageUrl = it.details.backdropUrl() ?: it.details.posterUrl(),
+                            imageUrl = it.details.backdropUrl("w780") ?: it.details.posterUrl(),
                             genres = it.details.genres.map { g -> g.name },
                         ),
                     )
@@ -645,7 +646,7 @@ class DetailsViewModel : ViewModel() {
                         "tv:$tmdbId",
                         TitleMeta(
                             title = it.details.name,
-                            imageUrl = it.details.backdropUrl() ?: it.details.posterUrl(),
+                            imageUrl = it.details.backdropUrl("w780") ?: it.details.posterUrl(),
                             genres = it.details.genres.map { g -> g.name },
                         ),
                     )
@@ -814,6 +815,22 @@ class DetailsViewModel : ViewModel() {
     }
 
     /**
+     * Toutes les sources du titre en cours, toutes langues, pour la modale
+     * « Changer de source » du lecteur. Instantané à l'ouverture de la lecture :
+     * le lecteur ne suit pas la fiche, et une source trouvée plus tard ne sert
+     * qu'à la fiche.
+     */
+    fun playbackSourceLinks(): List<EmbedLink> =
+        (_sources.value as? SourcesState.Active)?.links.orEmpty()
+
+    /** Hauteurs mesurées par URL d'embed, à la même date que [playbackSourceLinks]. */
+    fun playbackSourceHeights(): Map<String, Int> = _heights.value
+
+    /** URL d'embed que la sonde a vues mortes. */
+    fun playbackSourceDead(): Set<String> =
+        _linkStatus.value.filterValues { it == LinkStatus.DEAD }.keys
+
+    /**
      * Épisode suivant : le numéro d'après dans la saison courante, sinon le
      * premier épisode de la saison suivante si elle existe. On se fie à
      * `episodeCount` de TMDB, disponible pour toutes les saisons — la liste
@@ -840,7 +857,7 @@ class DetailsViewModel : ViewModel() {
             tmdbId = tmdbId,
             isTv = false,
             title = movie.details.title,
-            imageUrl = movie.details.backdropUrl() ?: movie.details.posterUrl(),
+            imageUrl = movie.details.backdropUrl("w780") ?: movie.details.posterUrl(),
         )
         startSourceLoad {
             it.sourcesFor(
@@ -884,7 +901,7 @@ class DetailsViewModel : ViewModel() {
             season = season,
             episode = episode,
             title = tv.details.name,
-            imageUrl = still ?: tv.details.backdropUrl() ?: tv.details.posterUrl(),
+            imageUrl = still ?: tv.details.backdropUrl("w780") ?: tv.details.posterUrl(),
         )
         startSourceLoad {
             it.sourcesFor(
@@ -1041,9 +1058,11 @@ class DetailsViewModel : ViewModel() {
                             active.copy(
                                 // Tri stable par priorité de provider (l'ordre d'arrivée
                                 // est conservé au sein d'un même provider).
+                                // Tri d'abord, dédoublonnage ensuite : à URL égale
+                                // c'est le catalogue le plus prioritaire qui reste.
                                 links = (active.links + links)
-                                    .distinctBy { it.url }
-                                    .sortedBy { rank[it.provider] ?: Int.MAX_VALUE },
+                                    .sortedBy { rank[it.provider] ?: Int.MAX_VALUE }
+                                    .dedupeByUrl(),
                                 providers = active.providers.map {
                                     if (it.name == provider.name) it.copy(status = status) else it
                                 },
@@ -1118,8 +1137,7 @@ class DetailsViewModel : ViewModel() {
                 episode,
                 originalLanguage = tv.details.originalLanguage.ifBlank { null },
             )
-            val answered = mutableSetOf<String>()
-            val links = coroutineScope {
+                        val outcomes = coroutineScope {
                 providers.map { provider ->
                     async(dispatcherEs) {
                         val result = runCatching {
@@ -1127,12 +1145,15 @@ class DetailsViewModel : ViewModel() {
                         }.getOrNull()
                         // Un catalogue en panne n'est pas « interrogé » : sans ça
                         // son absence serait figée dans le cache pour six heures.
-                        if (result != null) answered += provider.name
-                        keepSupportedHosters(result.orEmpty())
-                            .map { it.copy(provider = provider.name) }
+                        // Collecté après awaitAll : aucun ensemble partagé.
+                        (if (result != null) provider.name else null) to
+                            keepSupportedHosters(result.orEmpty())
+                                .map { it.copy(provider = provider.name) }
                     }
-                }.awaitAll().flatten()
-            }.distinctBy { it.url }
+                }.awaitAll()
+            }
+            val answered = outcomes.mapNotNull { it.first }.toSet()
+            val links = outcomes.flatMap { it.second }.dedupeByUrl()
 
             if (links.isNotEmpty()) sourceCache.put(key, links, answered)
         }
@@ -1713,18 +1734,20 @@ class DetailsViewModel : ViewModel() {
             episode,
             originalLanguage = tv.details.originalLanguage.ifBlank { null },
         )
-        val answered = mutableSetOf<String>()
-        val links = coroutineScope {
+                val outcomes = coroutineScope {
             providers.map { provider ->
                 async(dispatcherEs) {
                     val result = runCatching {
                         withTimeoutOrNull(PROVIDER_TIMEOUT_MS) { provider.sourcesFor(media) }
                     }.getOrNull()
-                    if (result != null) answered += provider.name
-                    result.orEmpty().map { it.copy(provider = provider.name) }
+                    // Collecté après awaitAll : aucun ensemble partagé entre les async.
+                    (if (result != null) provider.name else null) to
+                        result.orEmpty().map { it.copy(provider = provider.name) }
                 }
-            }.awaitAll().flatten()
-        }.let(::keepSupportedHosters).distinctBy { it.url }
+            }.awaitAll()
+        }
+        val answered = outcomes.mapNotNull { it.first }.toSet()
+        val links = outcomes.flatMap { it.second }.let(::keepSupportedHosters).dedupeByUrl()
         if (links.isNotEmpty()) sourceCache.put(key, links, answered)
         return links
     }

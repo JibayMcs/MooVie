@@ -86,6 +86,7 @@ import fr.moovie.tv.data.settings.SettingsRepository
 import fr.moovie.tv.ui.format.formatNowDateTime
 import fr.moovie.tv.data.watch.WatchProgressRepository
 import fr.moovie.tv.data.watch.nextUpEntry
+import fr.moovie.tv.data.watch.shouldSaveProgress
 import fr.moovie.tv.resources.Res
 import fr.moovie.tv.resources.common_back
 import fr.moovie.tv.resources.common_cancel
@@ -94,6 +95,7 @@ import fr.moovie.tv.resources.player_chaining_next
 import fr.moovie.tv.resources.player_mpv_help
 import fr.moovie.tv.resources.player_mpv_missing
 import fr.moovie.tv.resources.player_error
+import fr.moovie.tv.resources.player_source_reverted
 import fr.moovie.tv.resources.player_fullscreen
 import fr.moovie.tv.resources.player_fullscreen_exit
 import fr.moovie.tv.resources.player_mute
@@ -102,6 +104,7 @@ import fr.moovie.tv.resources.player_volume_value
 import fr.moovie.tv.resources.player_next_in
 import fr.moovie.tv.resources.player_unmute
 import fr.moovie.tv.resources.player_update_chip
+import fr.moovie.tv.core.sources.model.EmbedLink
 import fr.moovie.tv.core.sources.model.PlayableStream
 import fr.moovie.tv.core.sources.model.StreamFormat
 import fr.moovie.tv.data.download.Download
@@ -138,6 +141,16 @@ import fr.moovie.tv.ui.player.QualityChoice
 import fr.moovie.tv.ui.player.qualityOptions
 import fr.moovie.tv.ui.player.qualitySection
 import fr.moovie.tv.ui.player.bestDownloadStream
+import fr.moovie.tv.ui.player.BASCULE_REPLI_AFFICHAGE_MS
+import fr.moovie.tv.ui.player.BasculeEnVerif
+import fr.moovie.tv.ui.player.BasculeGarde
+import fr.moovie.tv.ui.player.FluxEnCours
+import fr.moovie.tv.ui.player.dansFenetreBascule
+import fr.moovie.tv.ui.player.PlayerSourcesDialog
+import fr.moovie.tv.ui.player.positionApresBascule
+import fr.moovie.tv.ui.player.resoudreBascule
+import fr.moovie.tv.ui.player.sourcePickerSections
+import fr.moovie.tv.ui.player.sourceSection
 import fr.moovie.tv.ui.player.resolveAlternative
 import fr.moovie.tv.ui.player.audioSection
 import fr.moovie.tv.ui.player.speedSection
@@ -230,6 +243,10 @@ internal fun DesktopPlayerScreen(
     language: String = "",
     /** Autres sources de la même langue, pour le menu « Qualité ». */
     alternatives: List<AltSource> = emptyList(),
+    /** Toutes les sources du titre, toutes langues : la modale « Changer de source ». */
+    sourceLinks: List<EmbedLink> = emptyList(),
+    sourceHeights: Map<String, Int> = emptyMap(),
+    sourceDead: Set<String> = emptySet(),
     isFullscreen: Boolean,
     onToggleFullscreen: () -> Unit,
     onBack: () -> Unit,
@@ -536,9 +553,11 @@ internal fun DesktopPlayerScreen(
         bufferingVisible = true
     }
 
-    // Suivi de l'état du lecteur + sauvegarde périodique de la position (~5 s).
+    // Suivi de l'état du lecteur + sauvegarde périodique de la position (30 s).
     LaunchedEffect(mediaKey) {
         var ticks = 0
+        var dernierSavePos = -1L
+        var dernierSaveAt = -1L
         var prefetchAsked = false
         while (true) {
             delay(500)
@@ -554,8 +573,18 @@ internal fun DesktopPlayerScreen(
             timeMs = time
             lengthMs = controller.durationMs()
             ticks++
-            if (ticks % 10 == 0 && mediaKey.isNotBlank() && isPlaying) {
-                progress.save(mediaKey, timeMs, lengthMs)
+            if (mediaKey.isNotBlank() && isPlaying) {
+                // Règle partagée avec Android : 30 s et au moins 10 s de
+                // chemin parcouru entre deux écritures.
+                val maintenant = System.nanoTime() / 1_000_000
+                if (dernierSaveAt < 0) {
+                    dernierSavePos = timeMs
+                    dernierSaveAt = maintenant
+                } else if (shouldSaveProgress(timeMs, dernierSavePos, dernierSaveAt, maintenant)) {
+                    dernierSavePos = timeMs
+                    dernierSaveAt = maintenant
+                    progress.save(mediaKey, timeMs, lengthMs)
+                }
 
                 // Même déclencheur que sur Android : les catalogues répondent en
                 // plusieurs secondes, autant les payer pendant que l'épisode
@@ -982,8 +1011,7 @@ internal fun DesktopPlayerScreen(
             }.getOrDefault(emptyList())
         }
 
-        fun reopen(url: String, hdrs: Map<String, String>, langue: String?) {
-            val at = controller.positionMs()
+        fun reopen(url: String, hdrs: Map<String, String>, langue: String?, at: Long = controller.positionMs()) {
             qualityScope.launch {
                 withContext(Dispatchers.IO) {
                     // Le relais suit la même règle qu'à l'ouverture : il porte
@@ -1000,6 +1028,11 @@ internal fun DesktopPlayerScreen(
                     runCatching { moteur.ouvre(cible, hdrs, departMs = at.coerceAtLeast(0), langueAudio = langue) }
                 }
             }
+        }
+
+        // La source qui joue (aussi lue par applyQuality, d'où sa place ici).
+        var activeSource by remember(streamUrl) {
+            mutableStateOf(EmbedLink(url = sourceUrl, hoster = hoster, language = language.ifBlank { null }))
         }
 
         fun applyQuality(choice: QualityChoice) {
@@ -1022,10 +1055,64 @@ internal fun DesktopPlayerScreen(
                         playedUrl = stream.url
                         playedHeaders = stream.headers
                         quality = choice
+                        // La source qui joue : modale, menu Qualité et téléchargement la lisent.
+                        activeSource = EmbedLink(url = alt.url, hoster = alt.hoster, language = language.ifBlank { null })
                         currentAudioLanguage = stream.audioLanguage
                         reopen(stream.url, stream.headers, currentAudioLanguage)
                     }
                 }
+            }
+        }
+
+        // ── Changer de source ────────────────────────────────────────────
+        //
+        // Même logique que sur TV : la source résolue comme la fiche la résout,
+        // puis le moteur rouvre à la position courante. Le flux d'origine joue
+        // pendant la résolution, donc `reopen` lit la position à l'appel, après.
+        var switchingUrl by remember(streamUrl) { mutableStateOf<String?>(null) }
+        var switchFailed by remember(streamUrl) { mutableStateOf(false) }
+        val basculeGarde = remember(streamUrl) { BasculeGarde() }
+        // Bascule pas encore validée par la lecture : une erreur dans la fenêtre la défait.
+        var basculeEnVerif by remember(streamUrl) { mutableStateOf<BasculeEnVerif?>(null) }
+        var basculeRepli by remember(streamUrl) { mutableStateOf(false) }
+
+        // Changer d'épisode, c'est changer de flux : la résolution en vol pour
+        // l'épisode précédent ne doit plus rien toucher.
+        DisposableEffect(streamUrl) {
+            onDispose { basculeGarde.annule() }
+        }
+
+        fun switchSource(link: EmbedLink) {
+            if (link.url == activeSource.url) {
+                dialog = null
+                return
+            }
+            val jeton = basculeGarde.ouvre()
+            switchingUrl = link.url
+            switchFailed = false
+            qualityScope.launch {
+                val stream = resoudreBascule(link, expectedMinutes.takeIf { it > 0 })
+                // Un choix plus récent, ou la fermeture de la modale, l'a remplacé.
+                if (!basculeGarde.estCourant(jeton)) return@launch
+                switchingUrl = null
+                if (stream == null) {
+                    switchFailed = true
+                    return@launch
+                }
+                // Le flux d'avant, tel qu'il joue encore : c'est lui qu'on remontera
+                // si le nouveau casse dans la fenêtre de vérification.
+                val precedent = FluxEnCours(
+                    PlayableStream(playedUrl, StreamFormat.UNKNOWN, playedHeaders, audioLanguage = currentAudioLanguage),
+                    activeSource,
+                )
+                val avant = controller.positionMs()
+                playedUrl = stream.url
+                playedHeaders = stream.headers
+                currentAudioLanguage = stream.audioLanguage
+                activeSource = link
+                dialog = null
+                basculeEnVerif = BasculeEnVerif(precedent, positionMs = avant, debutMs = System.currentTimeMillis())
+                reopen(stream.url, stream.headers, stream.audioLanguage)
             }
         }
 
@@ -1077,7 +1164,7 @@ internal fun DesktopPlayerScreen(
                     tracks = controller.tracks()
                     dialog = PlayerDialogKind.SETTINGS
                 },
-                onDownload = if (mediaKey.isNotBlank() && sourceUrl.isNotBlank()) {
+                onDownload = if (mediaKey.isNotBlank() && activeSource.url.isNotBlank()) {
                     {
                         // On cherche mieux avant de mettre en file : le fichier
                         // se garde, contrairement à la lecture qu'on a lancée
@@ -1085,8 +1172,8 @@ internal fun DesktopPlayerScreen(
                         // de repli si rien de meilleur ne répond.
                         qualityScope.launch {
                         val (dlUrl, dlHoster, dlStream) = bestDownloadStream(
-                            playingUrl = sourceUrl,
-                            playingHoster = hoster,
+                            playingUrl = activeSource.url,
+                            playingHoster = activeSource.hoster,
                             playingStream = PlayableStream(
                                 url = streamUrl,
                                 format = StreamFormat.UNKNOWN,
@@ -1094,7 +1181,7 @@ internal fun DesktopPlayerScreen(
                             ),
                             playingHeight = currentHeights.firstOrNull() ?: 0,
                             alternatives = alternatives,
-                            language = language,
+                            language = activeSource.language.orEmpty(),
                             expectedMinutes = expectedMinutes.takeIf { it > 0 },
                         )
                         DownloadQueue.enqueue(
@@ -1111,7 +1198,7 @@ internal fun DesktopPlayerScreen(
                                 createdAt = System.currentTimeMillis(),
                                 sourceUrl = dlUrl,
                                 hoster = dlHoster,
-                                language = language,
+                                language = activeSource.language.orEmpty(),
                             ),
                             dlStream,
                         )
@@ -1172,13 +1259,54 @@ internal fun DesktopPlayerScreen(
         // Rendu à la cascade depuis un effet Compose et non depuis error() :
         // ce callback vient du thread d'événements de libVLC, d'où l'on ne
         // touche à rien (deadlock natif déjà rencontré).
-        LaunchedEffect(playError) {
-            if (playError) onPlaybackFailed()
+        LaunchedEffect(playError, streamUrl) {
+            if (!playError) return@LaunchedEffect
+            // Erreur juste après une bascule : le nouveau flux n'a pas tenu, l'ancien
+            // jouait encore. On y revient à la position d'avant, sans passer par la cascade.
+            val retour = basculeEnVerif
+            if (retour != null && dansFenetreBascule(retour.debutMs, System.currentTimeMillis())) {
+                basculeEnVerif = null
+                playError = false
+                val prec = retour.precedent
+                playedUrl = prec.stream.url
+                playedHeaders = prec.stream.headers
+                currentAudioLanguage = prec.stream.audioLanguage
+                activeSource = prec.source
+                basculeRepli = true
+                reopen(prec.stream.url, prec.stream.headers, prec.stream.audioLanguage, retour.positionMs)
+            } else {
+                onPlaybackFailed()
+            }
+        }
+
+        // Le nouveau flux a joué : la bascule est validée, une erreur ultérieure n'est plus la sienne.
+        LaunchedEffect(basculeEnVerif) {
+            if (basculeEnVerif == null) return@LaunchedEffect
+            delay(1_000)
+            while (!(controller.isPlaying && controller.positionMs() > 0)) delay(250)
+            basculeEnVerif = null
+        }
+
+        LaunchedEffect(basculeRepli) {
+            if (basculeRepli) {
+                delay(BASCULE_REPLI_AFFICHAGE_MS)
+                basculeRepli = false
+            }
         }
 
         if (playError) {
             Text(
                 stringResource(Res.string.player_error),
+                color = Color(0xFFE0A0A0),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 140.dp, start = 32.dp, end = 32.dp),
+            )
+        }
+
+        if (basculeRepli && !playError) {
+            Text(
+                stringResource(Res.string.player_source_reverted),
                 color = Color(0xFFE0A0A0),
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
@@ -1302,7 +1430,7 @@ internal fun DesktopPlayerScreen(
                     qualitySection(
                         qualityOptions(
                             currentHeights = currentHeights,
-                            alternatives = alternatives,
+                            alternatives = alternatives.filter { it.url != activeSource.url },
                             selected = quality,
                         ),
                     ) { id ->
@@ -1321,8 +1449,26 @@ internal fun DesktopPlayerScreen(
                         }
                         dialog = null
                     },
+                    sourceSection(enabled = sourceLinks.size > 1) { dialog = PlayerDialogKind.SOURCES },
                 ).filter { it.options.isNotEmpty() },
                 onDismiss = { dialog = null },
+            )
+            PlayerDialogKind.SOURCES -> PlayerSourcesDialog(
+                sections = sourcePickerSections(
+                    links = sourceLinks,
+                    heights = sourceHeights,
+                    dead = sourceDead,
+                    currentUrl = activeSource.url,
+                    preferred = activeSource.language,
+                ),
+                switchingUrl = switchingUrl,
+                failed = switchFailed,
+                onPick = { switchSource(it) },
+                onDismiss = {
+                    basculeGarde.annule()
+                    switchingUrl = null
+                    dialog = null
+                },
             )
             null -> Unit
         }

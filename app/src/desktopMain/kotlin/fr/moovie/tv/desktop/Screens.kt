@@ -368,6 +368,9 @@ internal fun DesktopDetailsScreen(
                         hoster = vm.playingLink?.hoster.orEmpty(),
                         language = vm.playingLink?.language.orEmpty(),
                         alternatives = vm.playbackAlternatives(),
+                        sourceLinks = vm.playbackSourceLinks(),
+                        sourceHeights = vm.playbackSourceHeights(),
+                        sourceDead = vm.playbackSourceDead(),
                     ),
                 )
             }

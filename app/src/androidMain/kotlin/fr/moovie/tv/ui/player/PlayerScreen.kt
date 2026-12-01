@@ -2,6 +2,7 @@ package fr.moovie.tv.ui.player
 
 import fr.moovie.tv.data.download.DownloadQueue
 import fr.moovie.tv.data.download.Download
+import fr.moovie.tv.core.sources.model.EmbedLink
 import fr.moovie.tv.core.sources.model.StreamFormat
 import fr.moovie.tv.core.sources.model.PlayableStream
 import fr.moovie.tv.data.cast.CastDevice
@@ -14,6 +15,7 @@ import fr.moovie.tv.ui.remote.CastTarget
 import fr.moovie.tv.ui.remote.CastTargetDialog
 import android.app.Activity
 import android.net.Uri
+import android.os.SystemClock
 import android.view.ViewGroup
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -34,6 +36,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import fr.moovie.tv.data.remote.NowPlaying
 import fr.moovie.tv.data.remote.RemoteCast
 import fr.moovie.tv.data.remote.RemoteNowPlaying
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -67,6 +71,7 @@ import androidx.media3.common.Player
 import androidx.media3.common.Tracks
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.MediaSession
@@ -81,6 +86,7 @@ import fr.moovie.tv.resources.player_pause
 import fr.moovie.tv.resources.player_notification_channel
 import fr.moovie.tv.resources.player_pip
 import fr.moovie.tv.resources.player_play
+import fr.moovie.tv.resources.player_source_reverted
 import org.jetbrains.compose.resources.stringResource
 import fr.moovie.tv.ui.navigation.AltSource
 import fr.moovie.tv.ui.player.QualityChoice
@@ -96,6 +102,7 @@ import fr.moovie.tv.data.intro.IntroMedia
 import fr.moovie.tv.data.settings.ScreensaverDelay
 import fr.moovie.tv.data.settings.SettingsRepository
 import fr.moovie.tv.data.watch.WatchProgressRepository
+import fr.moovie.tv.data.watch.shouldSaveProgress
 import fr.moovie.tv.exit.AppExit
 import fr.moovie.tv.data.watch.nextUpEntry
 import fr.moovie.tv.ui.components.MoovieScreensaver
@@ -138,6 +145,9 @@ private val CONFIRM_KEYS = setOf(Key.DirectionCenter, Key.Enter, Key.NumPadEnter
  * qu'on ait sous la main.
  */
 private val RETOUR_KEYS = setOf(Key.Back, Key.Escape)
+
+/** Flèches du mode « seek » barre masquée : elles sautent au lieu de réveiller. */
+private val QUICK_SEEK_KEYS = setOf(Key.DirectionLeft, Key.DirectionRight)
 
 /**
  * Touches qui basculent lecture/pause, **quel que soit l'état de la barre**.
@@ -232,6 +242,10 @@ fun PlayerScreen(
     language: String = "",
     /** Autres sources de la même langue, pour le menu « Qualité ». */
     alternatives: List<AltSource> = emptyList(),
+    /** Toutes les sources du titre, toutes langues : la modale « Changer de source ». */
+    sourceLinks: List<EmbedLink> = emptyList(),
+    sourceHeights: Map<String, Int> = emptyMap(),
+    sourceDead: Set<String> = emptySet(),
     onBack: () -> Unit,
     /**
      * La lecture est partie sur un Chromecast : l'écran doit céder la place à
@@ -270,6 +284,16 @@ fun PlayerScreen(
     }
     val player = remember {
         ExoPlayer.Builder(context)
+            // Tampon borné pour une box à 2 Go : le défaut (50 s, jusqu'à
+            // ~100 Mo selon la résolution) fait gonfler le tas et déclenche des
+            // GC. 15 s mini / 30 s maxi, 32 Mo, et la taille prime sur la durée.
+            .setLoadControl(
+                DefaultLoadControl.Builder()
+                    .setBufferDurationsMs(15_000, 30_000, 1_500, 3_000)
+                    .setTargetBufferBytes(32 * 1024 * 1024)
+                    .setPrioritizeTimeOverSizeThresholds(false)
+                    .build(),
+            )
             // `DefaultDataSource` aiguille selon le schéma de l'URI ; `httpFactory`
             // seule ne sait ouvrir que du http(s). Les sous-titres externes vivent
             // en `file://` dans le cache : servis par la fabrique HTTP, ils
@@ -444,6 +468,11 @@ fun PlayerScreen(
 
     // ── État observé par l'UI ────────────────────────────────────────────────
     var isPlaying by remember { mutableStateOf(false) }
+    // Pause **voulue** (playWhenReady faux), à distinguer d'`isPlaying` : celui-ci
+    // retombe à faux le temps d'un rechargement, après chaque saut. Le prendre
+    // pour une pause réaffichait la barre au premier saut, et la flèche suivante
+    // naviguait dans les boutons au lieu de sauter (mesuré sur Mi Box, 12/11/2026).
+    var pausedByUser by remember { mutableStateOf(false) }
     //
     // **Position, durée et tampon ne se lisent jamais dans le corps de cet
     // écran** : la boucle de suivi les réécrit deux fois par seconde, et une
@@ -480,6 +509,10 @@ fun PlayerScreen(
     var dialog by remember { mutableStateOf<PlayerDialogKind?>(null) }
     // Position en cours de réglage à la télécommande (null = pas en mode réglage).
     var scrubTarget by remember { mutableStateOf<Long?>(null) }
+    // Touches ←/→ dont le KeyDown a été traité par le mode seek barre masquée :
+    // leur KeyUp est avalé, même sur un simple appui, pour ne pas atteindre le
+    // nœud focalisé (couche de réveil ou bouton « Passer »).
+    val quickSeekHeld = remember { mutableSetOf<Key>() }
     // Dérivé : la barre n'a besoin que de savoir *si* on vise, pas où — sans
     // quoi chaque cran de visée recomposerait toute la barre de contrôles.
     val scrubbing by remember { derivedStateOf { scrubTarget != null } }
@@ -493,6 +526,19 @@ fun PlayerScreen(
     var screensaverOn by remember { mutableStateOf(false) }
     // Appui en cours qui a servi à sortir de la veille : sa fin doit être avalée.
     var swallowUntilRelease by remember { mutableStateOf(false) }
+    // Mode « seek » barre masquée (←/→ sautent sans réveiller les boutons) et
+    // combo « 3× Droite puis OK ». Horloge monotone : un réglage de l'heure
+    // pendant le film ne doit ni armer ni désarmer quoi que ce soit.
+    val quickSeek = remember { QuickSeekCombo(now = { SystemClock.uptimeMillis() }) }
+    // Retour visuel du mode seek, replié [QUICK_SEEK_WINDOW_MS] après le
+    // dernier appui (le compteur relance le minuteur à chaque flèche).
+    var quickSeekVisible by remember { mutableStateOf(false) }
+    var quickSeekTick by remember { mutableIntStateOf(0) }
+    LaunchedEffect(quickSeekTick) {
+        if (quickSeekTick == 0) return@LaunchedEffect
+        delay(QUICK_SEEK_WINDOW_MS)
+        quickSeekVisible = false
+    }
 
     // ── Vignette (picture-in-picture) ────────────────────────────────────────
     //
@@ -579,6 +625,18 @@ fun PlayerScreen(
     // impose de remonter un média et de se recaler.
     var quality by remember(streamUrl) { mutableStateOf<QualityChoice>(QualityChoice.Auto) }
     val qualityScope = rememberCoroutineScope()
+    var activeSource by remember(streamUrl) {
+        mutableStateOf(EmbedLink(url = sourceUrl, hoster = hoster, language = language.ifBlank { null }))
+    }
+    // Le flux qui joue, tel qu'une bascule le remonterait : de quoi revenir à lui.
+    var fluxCourant by remember(streamUrl) {
+        mutableStateOf(
+            FluxEnCours(
+                PlayableStream(streamUrl, StreamFormat.UNKNOWN, headers, audioLanguage = audioLanguage),
+                activeSource,
+            ),
+        )
+    }
 
     fun applyQuality(choice: QualityChoice) {
         when (choice) {
@@ -612,35 +670,102 @@ fun PlayerScreen(
                     player.prepare()
                     if (at > 0) player.seekTo(at)
                     player.playWhenReady = true
+                    // Une alternative garde la langue de l'écran, comme à sa résolution.
+                    val nouvelle = EmbedLink(url = alt.url, hoster = alt.hoster, language = language.ifBlank { null })
+                    fluxCourant = FluxEnCours(stream, nouvelle)
+                    // La source qui joue : modale, menu Qualité et téléchargement la lisent.
+                    activeSource = nouvelle
                     quality = choice
                 }
             }
         }
     }
 
-    // Suivi de la position pour la barre de progression (~2 rafraîchissements/s).
+    // ── Changer de source ────────────────────────────────────────────────
     //
-    // La même boucle nourrit le mini-lecteur du téléphone : elle relève déjà
-    // tout ce qu'il affiche, et deux minuteurs à cadences voisines auraient fini
-    // par se désynchroniser — la barre d'ici et celle de là-bas ne montrant pas
-    // la même seconde du même film.
-    LaunchedEffect(Unit) {
-        while (true) {
-            positionMs = controller.positionMs()
-            durationMs = controller.durationMs()
-            bufferedMs = controller.bufferedMs()
-            RemoteNowPlaying.publish(
-                NowPlaying(
-                    title = title,
-                    subtitle = subtitle,
-                    artwork = posterUrl,
-                    positionMs = positionMs,
-                    durationMs = durationMs,
-                    playing = controller.isPlaying,
-                    mediaKey = mediaKey,
-                ),
-            )
-            delay(500)
+    // Le menu Paramètres ouvre la liste de **toutes** les sources du titre. Le
+    // choix résout la source comme la fiche le fait, puis remonte le média en
+    // gardant la position. Le flux d'origine continue de jouer pendant la
+    // résolution : la position se lit donc au moment de la bascule, pas avant.
+    var switchingUrl by remember(streamUrl) { mutableStateOf<String?>(null) }
+    var switchFailed by remember(streamUrl) { mutableStateOf(false) }
+    val basculeGarde = remember(streamUrl) { BasculeGarde() }
+    // Bascule pas encore validée par la lecture : une erreur dans la fenêtre la défait.
+    // Close dès que le nouveau flux a réellement joué (voir l'effet ci-dessous).
+    var basculeEnVerif by remember(streamUrl) { mutableStateOf<BasculeEnVerif?>(null) }
+    var basculeRepli by remember(streamUrl) { mutableStateOf(false) }
+
+    // Changer d'épisode, c'est changer de flux : une résolution encore en vol pour
+    // l'épisode précédent ne doit ni remonter sur le lecteur, ni servir de repli.
+    DisposableEffect(streamUrl) {
+        onDispose { basculeGarde.annule() }
+    }
+
+    fun switchSource(link: EmbedLink) {
+        if (link.url == activeSource.url) {
+            dialog = null
+            return
+        }
+        val jeton = basculeGarde.ouvre()
+        switchingUrl = link.url
+        switchFailed = false
+        qualityScope.launch {
+            val stream = resoudreBascule(link, expectedMinutes.takeIf { it > 0 })
+            // Un choix plus récent, ou la fermeture de la modale, a remplacé celui-ci.
+            if (!basculeGarde.estCourant(jeton)) return@launch
+            switchingUrl = null
+            // Échec : le flux en cours continue, et la modale le dit.
+            if (stream == null) {
+                switchFailed = true
+                return@launch
+            }
+            val avant = player.currentPosition
+            val at = positionApresBascule(avant, player.duration)
+            val precedent = fluxCourant
+            httpFactory.setDefaultRequestProperties(stream.headers)
+            player.applyPreferredAudioLanguage(stream.audioLanguage)
+            player.setMediaItem(MediaItem.fromUri(stream.url))
+            player.prepare()
+            player.seekTo(at)
+            player.playWhenReady = true
+            fluxCourant = FluxEnCours(stream, link)
+            basculeEnVerif = BasculeEnVerif(precedent, positionMs = avant, debutMs = System.currentTimeMillis())
+            activeSource = link
+            dialog = null
+        }
+    }
+
+    /**
+     * Remonte le flux d'avant la bascule, à la position où l'on était. Appelé quand
+     * le nouveau flux casse dans la fenêtre : l'ancien était jouable, c'est lui qui
+     * reprend, et la cascade ne s'en mêle pas.
+     */
+    fun revenirAuFluxPrecedent(retour: BasculeEnVerif) {
+        basculeEnVerif = null
+        val prec = retour.precedent
+        httpFactory.setDefaultRequestProperties(prec.stream.headers)
+        player.applyPreferredAudioLanguage(prec.stream.audioLanguage)
+        player.setMediaItem(MediaItem.fromUri(prec.stream.url))
+        player.prepare()
+        player.seekTo(retour.positionMs)
+        player.playWhenReady = true
+        fluxCourant = prec
+        activeSource = prec.source
+        basculeRepli = true
+    }
+
+    // Le nouveau flux a joué : la bascule est validée, une erreur ultérieure n'est plus la sienne.
+    LaunchedEffect(basculeEnVerif) {
+        if (basculeEnVerif == null) return@LaunchedEffect
+        delay(500)
+        while (!(player.isPlaying && player.currentPosition > 0)) delay(250)
+        basculeEnVerif = null
+    }
+
+    LaunchedEffect(basculeRepli) {
+        if (basculeRepli) {
+            delay(BASCULE_REPLI_AFFICHAGE_MS)
+            basculeRepli = false
         }
     }
 
@@ -711,30 +836,106 @@ fun PlayerScreen(
         }
     }
 
-    // Sauvegarde périodique de la position (résolution ~5 s pour la reprise).
-    // La même boucle sert à amorcer le préchargement de l'épisode suivant :
-    // inutile d'ajouter une minuterie pour une question qu'on se pose déjà.
-    LaunchedEffect(mediaKey) {
-        if (mediaKey.isBlank()) return@LaunchedEffect
-        var prefetchAsked = false
-        while (true) {
-            delay(5000)
-            if (controller.isPlaying) {
-                val position = controller.positionMs()
-                val duration = controller.durationMs()
-                if (!RemoteCast.isEphemeral(mediaKey)) {
-                    progress.save(mediaKey, position, duration)
-                }
+    // État du saut de générique, relevé par la boucle unique ci-dessous.
+    var media by remember(streamUrl) { mutableStateOf<IntroMedia?>(null) }
+    var activeSkip by remember { mutableStateOf<SkipKind?>(null) }
 
+    // Dernière écriture de la reprise : position et horloge (voir
+    // [shouldSaveProgress]). Un simple conteneur, pas un état : y toucher ne
+    // doit rien recomposer.
+    val dernierSave = remember(mediaKey) { longArrayOf(-1L, -1L) }
+
+    /** Écrit la reprise si la règle l'autorise. `urgent` : pause ou seek. */
+    fun sauverReprise(urgent: Boolean) {
+        if (mediaKey.isBlank() || RemoteCast.isEphemeral(mediaKey)) return
+        val position = controller.positionMs()
+        val maintenant = android.os.SystemClock.elapsedRealtime()
+        val du = shouldSaveProgress(
+            positionMs = position,
+            lastSavedPositionMs = dernierSave[0].takeIf { it >= 0 },
+            lastSavedAtMs = dernierSave[1].takeIf { it >= 0 },
+            nowMs = maintenant,
+            urgent = urgent,
+        )
+        if (!du) return
+        dernierSave[0] = position
+        dernierSave[1] = maintenant
+        val duration = controller.durationMs()
+        exitScope.launch { progress.save(mediaKey, position, duration) }
+    }
+
+    // **La seule boucle de polling du lecteur** (500 ms). Elle nourrit :
+    // - la barre de progression (position, durée, tampon) ;
+    // - le mini-lecteur du téléphone, publié au plus toutes les 2 s, en
+    //   réutilisant l'objet (`copy`) tant que titre et média ne changent pas ;
+    // - le segment à sauter (intro / générique) ;
+    // - la sauvegarde de reprise (30 s, voir [shouldSaveProgress]) et
+    //   l'amorce du préchargement de l'épisode suivant.
+    // Trois boucles à cadences voisines allouaient et réveillaient le fil
+    // principal pour rien, sur une box où chaque GC se paie en images perdues.
+    LaunchedEffect(mediaKey) {
+        var prefetchAsked = false
+        var base: NowPlaying? = null
+        var basePour: List<String>? = null
+        var dernierePub: Long? = null
+        while (true) {
+            val pos = controller.positionMs()
+            val duree = controller.durationMs()
+            val joue = controller.isPlaying
+            positionMs = pos
+            durationMs = duree
+            bufferedMs = controller.bufferedMs()
+
+            val maintenant = android.os.SystemClock.elapsedRealtime()
+            if (RemoteNowPlaying.publishDue(dernierePub, maintenant)) {
+                dernierePub = maintenant
+                val identite = listOf(title, subtitle, posterUrl, mediaKey)
+                val courant = base
+                base = if (courant != null && basePour == identite) {
+                    courant
+                } else {
+                    basePour = identite
+                    NowPlaying(
+                        title = title,
+                        subtitle = subtitle,
+                        artwork = posterUrl,
+                        mediaKey = mediaKey,
+                    )
+                }
+                RemoteNowPlaying.publish(
+                    base!!.copy(positionMs = pos, durationMs = duree, playing = joue),
+                )
+            }
+
+            val m = media
+            val intro = m?.intro?.firstOrNull()
+            val credits = m?.credits?.firstOrNull()
+            activeSkip = when {
+                intro?.endMs != null && pos >= (intro.startMs ?: 0L) && pos <= intro.endMs ->
+                    SkipKind.INTRO
+                credits?.startMs != null && pos >= credits.startMs &&
+                    (credits.endMs == null || pos <= credits.endMs) -> SkipKind.CREDITS
+                else -> null
+            }
+
+            if (joue && mediaKey.isNotBlank()) {
+                // Point de départ : la position où la lecture s'est établie
+                // (reprise comprise) n'a pas à être réécrite telle quelle.
+                if (dernierSave[0] < 0) {
+                    dernierSave[0] = pos
+                    dernierSave[1] = maintenant
+                }
+                sauverReprise(urgent = false)
                 // Assez tard pour que l'épisode soit probablement fini, assez
                 // tôt pour que les catalogues aient le temps de répondre — ils
                 // mettent plusieurs secondes, et c'est ce délai qu'on payait
                 // jusqu'ici en écran noir après le générique.
-                if (!prefetchAsked && duration > 0 && position >= duration * PREFETCH_AT) {
+                if (!prefetchAsked && duree > 0 && pos >= duree * PREFETCH_AT) {
                     prefetchAsked = true
                     onPrefetchNext()
                 }
             }
+            delay(500)
         }
     }
 
@@ -782,8 +983,6 @@ fun PlayerScreen(
         posterUrl = posterUrl,
         nomCanal = stringResource(Res.string.player_notification_channel),
     )
-    var media by remember(streamUrl) { mutableStateOf<IntroMedia?>(null) }
-    var activeSkip by remember { mutableStateOf<SkipKind?>(null) }
 
     // Récupère les segments une fois la durée connue (meilleur choix de version).
     LaunchedEffect(streamUrl, skipEnabled, pid) {
@@ -815,35 +1014,30 @@ fun PlayerScreen(
         reportViewModel.bind(pid, controller.durationMs())
     }
 
-    // Détermine le segment actif selon la position courante.
-    LaunchedEffect(media) {
-        val m = media
-        if (m == null) {
-            activeSkip = null
-            return@LaunchedEffect
-        }
-        val intro = m.intro.firstOrNull()
-        val credits = m.credits.firstOrNull()
-        while (true) {
-            val pos = controller.positionMs()
-            activeSkip = when {
-                intro?.endMs != null && pos >= (intro.startMs ?: 0L) && pos <= intro.endMs ->
-                    SkipKind.INTRO
-                credits?.startMs != null && pos >= credits.startMs &&
-                    (credits.endMs == null || pos <= credits.endMs) -> SkipKind.CREDITS
-                else -> null
-            }
-            delay(500)
-        }
-    }
-
     // Garde l'écran allumé tant que ça joue (anti-veille de l'Android TV) et
     // tient l'UI au courant de l'état de lecture / des pistes disponibles.
-    DisposableEffect(player, playerView) {
+    // Relancé à chaque épisode : le listener capture l'état remonté pour ce flux
+    // (bascule en vérification), qui change avec `streamUrl`.
+    DisposableEffect(player, playerView, streamUrl) {
         val listener = object : Player.Listener {
             override fun onIsPlayingChanged(playing: Boolean) {
                 isPlaying = playing
                 playerView.keepScreenOn = playing
+            }
+
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                pausedByUser = !playWhenReady
+                // Pause : on écrit sans attendre la cadence de 30 s.
+                if (!playWhenReady) sauverReprise(urgent = true)
+            }
+
+            override fun onPositionDiscontinuity(
+                oldPosition: Player.PositionInfo,
+                newPosition: Player.PositionInfo,
+                reason: Int,
+            ) {
+                // Après un seek : la nouvelle position est celle de la reprise.
+                if (reason == Player.DISCONTINUITY_REASON_SEEK) sauverReprise(urgent = true)
             }
 
             override fun onTracksChanged(newTracks: Tracks) {
@@ -868,10 +1062,18 @@ fun PlayerScreen(
                     controller.loadExternalSubtitle(null)
                     return
                 }
+                // Erreur juste après une bascule : le nouveau flux n'a pas tenu, mais
+                // l'ancien jouait. On y revient plutôt que de sortir vers la cascade.
+                val retour = basculeEnVerif
+                if (retour != null && dansFenetreBascule(retour.debutMs, System.currentTimeMillis())) {
+                    revenirAuFluxPrecedent(retour)
+                    return
+                }
                 onPlaybackFailed()
             }
         }
         isPlaying = player.isPlaying
+        pausedByUser = !player.playWhenReady
         playerView.keepScreenOn = player.isPlaying
         player.addListener(listener)
         onDispose {
@@ -937,8 +1139,11 @@ fun PlayerScreen(
 
     // Auto-masquage : la barre reste affichée en pause et tant qu'un menu est
     // ouvert, sinon elle se replie après 4 s sans appui.
-    LaunchedEffect(activityTick, isPlaying, dialog) {
-        if (!isPlaying || dialog != null) {
+    // `isPlaying` reste une **clé** sans décider de l'affichage : le démarrage de
+    // la lecture doit relancer le minuteur, sans quoi la barre affichée pendant le
+    // chargement initial ne se repliait jamais.
+    LaunchedEffect(activityTick, pausedByUser, isPlaying, dialog) {
+        if (pausedByUser || dialog != null) {
             controlsVisible = true
             return@LaunchedEffect
         }
@@ -1076,6 +1281,50 @@ fun PlayerScreen(
         }
     }
 
+    /** Applique tout de suite une visée en attente, s'il y en a une. */
+    fun commitScrub() {
+        scrubTarget?.let { controller.seekTo(it) }
+        scrubTarget = null
+    }
+
+    /**
+     * Saut du mode seek barre masquée.
+     *
+     * Un appui franc saute **aussitôt** : c'est ce qu'on attend d'une flèche
+     * devant l'image. Les répétitions d'un appui maintenu, elles, ne font que
+     * cumuler la cible dans [scrubTarget] : vingt sauts par seconde
+     * relanceraient vingt fois le chargement du segment HLS. La cible est
+     * appliquée au relâchement (ou par le minuteur de visée, à défaut), en un
+     * seul seekTo.
+     */
+    fun quickSeekBy(deltaMs: Long, repeat: Boolean) {
+        val duration = controller.durationMs()
+        val max = if (duration > 0) duration else Long.MAX_VALUE
+        val target = ((scrubTarget ?: controller.positionMs()) + deltaMs).coerceIn(0L, max)
+        if (repeat) {
+            scrubTarget = target
+        } else {
+            scrubTarget = null
+            controller.seekTo(target)
+        }
+        positionMs = target
+        quickSeek.onSeek(forward = deltaMs > 0, repeat = repeat)
+        quickSeekVisible = true
+        quickSeekTick++
+    }
+
+    // Épisode suivant connu : seule condition sous laquelle le combo a un sens.
+    // Mêmes bornes que l'enchaînement de fin, qui sait passer d'une saison à
+    // l'autre, là où « épisode + 1 » tomberait dans le vide en fin de saison.
+    val hasNextEpisode = pid != null && pid.isTv && nextSeason > 0 && nextEpisode > 0
+
+    /** Même chemin que le bouton « Épisode suivant » : marqué vu, puis la suite. */
+    fun goToNextEpisode() {
+        val p = pid ?: return
+        markFinished()
+        onNextEpisode(p.tmdbId, nextSeason, nextEpisode)
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -1163,7 +1412,29 @@ fun PlayerScreen(
                     }
                     return@onPreviewKeyEvent true
                 }
+                // Fin d'un appui maintenu en mode seek : la cible cumulée par
+                // les répétitions part maintenant, en un seul saut.
+                if (event.type == KeyEventType.KeyUp && event.key in QUICK_SEEK_KEYS &&
+                    quickSeekHeld.remove(event.key)
+                ) {
+                    // Fin de l'appui ayant sauté en mode seek : le KeyUp ne part
+                    // vers aucun nœud, appui franc ou maintenu.
+                    if (!controlsVisible && scrubTarget != null) commitScrub()
+                    return@onPreviewKeyEvent true
+                }
+                if (event.type == KeyEventType.KeyUp && !controlsVisible &&
+                    event.key in QUICK_SEEK_KEYS && scrubTarget != null
+                ) {
+                    commitScrub()
+                    return@onPreviewKeyEvent true
+                }
                 if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                // Le combo exige des Droite **consécutifs** : toute autre touche
+                // que les flèches horizontales et OK rompt la série.
+                if (event.key !in QUICK_SEEK_KEYS && event.key !in CONFIRM_KEYS) {
+                    quickSeek.reset()
+                    quickSeekVisible = false
+                }
                 // Le panneau des épisodes se ferme avant tout le reste. Les
                 // autres menus sont des `Dialog`, qui interceptent Retour eux-
                 // mêmes ; celui-ci glisse dans la page et ne le fait pas — sans
@@ -1223,6 +1494,21 @@ fun PlayerScreen(
                     return@onPreviewKeyEvent true
                 }
                 if (!controlsVisible) {
+                    // Combo « 3× Droite puis OK » : celui qui avance de trois
+                    // crans d'affilée et valide aussitôt veut en finir avec
+                    // l'épisode, pas le mettre en pause. Interrogé avant
+                    // « Passer » : armé, le combo est une intention plus récente
+                    // et plus explicite que la présence du bouton. Hors série ou
+                    // sans suite connue, OK retombe sur la pause ci-dessous.
+                    if (event.key in CONFIRM_KEYS) {
+                        commitScrub()
+                        quickSeekVisible = false
+                        if (quickSeek.onConfirm() && hasNextEpisode) {
+                            goToNextEpisode()
+                            swallowUntilRelease = true
+                            return@onPreviewKeyEvent true
+                        }
+                    }
                     // Exception au réveil : le bouton « Passer » est fait pour
                     // être utilisé barre masquée, et le focus lui est donné
                     // explicitement dans ce cas. Valider dessus doit donc
@@ -1238,6 +1524,23 @@ fun PlayerScreen(
                     if (activeSkip != null && event.key in CONFIRM_KEYS) {
                         doSkip()
                         swallowUntilRelease = true
+                        return@onPreviewKeyEvent true
+                    }
+                    // Barre masquée, ←/→ : saut direct, sans réveiller les
+                    // boutons. Les réveiller donnait le focus à la barre, et la
+                    // flèche suivante partait vers « Reculer » au lieu de
+                    // sauter, puis OK activait ce bouton au lieu de mettre en
+                    // pause. Seul un retour léger (progression et temps visé)
+                    // s'affiche ; la barre ne reparaît qu'à ↑/↓ ou OK.
+                    //
+                    // Télécommande seulement : sur téléphone les flèches
+                    // viennent d'un clavier, et le geste reste celui d'avant.
+                    if (!touchUi && event.key in QUICK_SEEK_KEYS) {
+                        quickSeekBy(
+                            if (event.key == Key.DirectionRight) PLAYER_SEEK_STEP_MS else -PLAYER_SEEK_STEP_MS,
+                            repeat = event.nativeKeyEvent.repeatCount > 0,
+                        )
+                        quickSeekHeld += event.key
                         return@onPreviewKeyEvent true
                     }
                     // Barre masquée : la 1re touche ne fait que réveiller les
@@ -1263,7 +1566,10 @@ fun PlayerScreen(
                     return@onPreviewKeyEvent true
                 }
                 // Barre visible : toute touche relance le minuteur, la navigation
-                // reste gérée par les boutons focalisés.
+                // reste gérée par les boutons focalisés. Une flèche qui navigue
+                // entre les boutons n'est pas un saut : elle ne compte pas pour
+                // le combo.
+                quickSeek.reset()
                 activityTick++
                 false
             },
@@ -1339,8 +1645,30 @@ fun PlayerScreen(
                 onClick = { doSkip() },
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
-                    .padding(end = 48.dp, bottom = if (controlsVisible) 128.dp else 48.dp)
+                    .padding(
+                        end = 48.dp,
+                        bottom = when {
+                            controlsVisible -> 128.dp
+                            // Laisse la place au retour du mode seek, en bas.
+                            quickSeekVisible -> 96.dp
+                            else -> 48.dp
+                        },
+                    )
                     .focusRequester(skipFocus),
+            )
+        }
+
+        // Retour visuel du mode seek : progression et temps visé, sans
+        // aucun élément focalisable (voir [PlayerQuickSeekFeedback]).
+        AnimatedVisibility(
+            visible = quickSeekVisible && !controlsVisible && !enPip,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier.align(Alignment.BottomCenter),
+        ) {
+            PlayerQuickSeekFeedback(
+                positionMs = scrubTarget ?: positionMs,
+                durationMs = durationMs,
             )
         }
 
@@ -1447,7 +1775,7 @@ fun PlayerScreen(
                         }
                     }
                 },
-                onDownload = if (mediaKey.isNotBlank() && sourceUrl.isNotBlank()) {
+                onDownload = if (mediaKey.isNotBlank() && activeSource.url.isNotBlank()) {
                     {
                         // On cherche mieux avant de mettre en file : le fichier
                         // se garde, contrairement à la lecture qu'on a lancée
@@ -1455,8 +1783,8 @@ fun PlayerScreen(
                         // plus, et le flux en cours sert de repli.
                         qualityScope.launch {
                         val (dlUrl, dlHoster, dlStream) = bestDownloadStream(
-                            playingUrl = sourceUrl,
-                            playingHoster = hoster,
+                            playingUrl = activeSource.url,
+                            playingHoster = activeSource.hoster,
                             playingStream = PlayableStream(
                                 url = streamUrl,
                                 format = StreamFormat.UNKNOWN,
@@ -1464,7 +1792,7 @@ fun PlayerScreen(
                             ),
                             playingHeight = player.videoHeights().firstOrNull() ?: 0,
                             alternatives = alternatives,
-                            language = language,
+                            language = activeSource.language.orEmpty(),
                             expectedMinutes = expectedMinutes.takeIf { it > 0 },
                         )
                         DownloadQueue.enqueue(
@@ -1481,7 +1809,7 @@ fun PlayerScreen(
                                 createdAt = System.currentTimeMillis(),
                                 sourceUrl = dlUrl,
                                 hoster = dlHoster,
-                                language = language,
+                                language = activeSource.language.orEmpty(),
                             ),
                             dlStream,
                         )
@@ -1636,7 +1964,7 @@ fun PlayerScreen(
                     qualitySection(
                         qualityOptions(
                             currentHeights = player.videoHeights(),
-                            alternatives = alternatives,
+                            alternatives = alternatives.filter { it.url != activeSource.url },
                             selected = quality,
                         ),
                     ) { id ->
@@ -1655,8 +1983,28 @@ fun PlayerScreen(
                         }
                         dialog = null
                     },
+                    sourceSection(enabled = sourceLinks.size > 1) { dialog = PlayerDialogKind.SOURCES },
                 ).filter { it.options.isNotEmpty() },
                 onDismiss = { dialog = null },
+            )
+            PlayerDialogKind.SOURCES -> PlayerSourcesDialog(
+                sections = sourcePickerSections(
+                    links = sourceLinks,
+                    heights = sourceHeights,
+                    dead = sourceDead,
+                    currentUrl = activeSource.url,
+                    preferred = activeSource.language,
+                ),
+                switchingUrl = switchingUrl,
+                failed = switchFailed,
+                onPick = { switchSource(it) },
+                onDismiss = {
+                    // Fermer pendant une résolution l'annule : le flux ne doit pas
+                    // changer après que l'utilisateur est passé à autre chose.
+                    basculeGarde.annule()
+                    switchingUrl = null
+                    dialog = null
+                },
             )
             null -> Unit
         }
@@ -1671,6 +2019,19 @@ fun PlayerScreen(
                     screensaverOn = false
                     activityTick++
                 },
+            )
+        }
+
+        // Repli après une bascule dont le nouveau flux n'a pas démarré : un mot,
+        // sans boîte de dialogue, le temps de le lire.
+        if (basculeRepli && !enPip) {
+            Text(
+                stringResource(Res.string.player_source_reverted),
+                style = MaterialTheme.typography.labelLarge,
+                color = Color(0xFFE0A0A0),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 140.dp, start = 32.dp, end = 32.dp),
             )
         }
     }

@@ -330,6 +330,18 @@ class MainActivity : ComponentActivity() {
                         // CastPresence.veille pour la cadence.
                         LaunchedEffect(Unit) { CastPresence.veille() }
 
+                        // Suspendue pendant le lecteur TV : un balayage mDNS toutes
+                        // les 20 s pour rien, pendant un film, sur une box à 2 Go.
+                        // Un seul balayage à l'ouverture suffit au bouton Cast.
+                        // (Hors `onPause`/`onResume`, qui suspendent aussi.)
+                        val veilleSuspendue = onPlayer && uiFlavor == UiFlavor.TV
+                        LaunchedEffect(veilleSuspendue) {
+                            if (veilleSuspendue) {
+                                runCatching { CastPresence.refresh() }
+                            }
+                            CastPresence.suspendre("lecteur", veilleSuspendue)
+                        }
+
                         val homeSender = rememberTvSender(onSent = { nav.push(Screen.Remote) })
 
                         var everPlayed by remember { mutableStateOf(false) }
@@ -807,6 +819,9 @@ class MainActivity : ComponentActivity() {
                                 hoster = s.hoster,
                                 language = s.language,
                                 alternatives = s.alternatives,
+                                sourceLinks = s.sourceLinks,
+                                sourceHeights = s.sourceHeights,
+                                sourceDead = s.sourceDead,
                                 subtitles = s.subtitles,
                                 title = s.title,
                                 subtitle = s.subtitle,
@@ -953,6 +968,7 @@ class MainActivity : ComponentActivity() {
         // qui garantit qu'aucun serveur ne reste à l'écoute du réseau une fois
         // Moo-vie quittée.
         remoteTarget = this
+        CastPresence.suspendre("pause", false)
         // Symétrique du `stop()` de `onPause`. Sans lui, le téléviseur cessait
         // d'écouter au premier passage en arrière-plan : la composition survit à
         // la pause, donc rien ne recréait la socket que la pause avait fermée.
@@ -990,6 +1006,7 @@ class MainActivity : ComponentActivity() {
     override fun onPause() {
         super.onPause()
         remoteTarget = null
+        CastPresence.suspendre("pause", true)
         // Le serveur d'appairage meurt avec le premier plan, télécommande armée
         // ou non : personne ne regarde plus l'écran qui affiche l'adresse.
         PairingSession.stop()
