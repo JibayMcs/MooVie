@@ -32,9 +32,13 @@ object AppDns : Dns {
 
     @Volatile private var delegate: Dns = buildDoh(DohProvider.CLOUDFLARE)
 
+    /** Résolutions récentes : chaque connexion refaisait sinon A + AAAA en HTTPS. */
+    private val cache = DnsCache()
+
     /** Applique la préférence utilisateur (DoH on/off + résolveur). */
     fun configure(enabled: Boolean, provider: DohProvider) {
         delegate = if (enabled) buildDoh(provider) else Dns.SYSTEM
+        cache.clear()
     }
 
     private fun buildDoh(provider: DohProvider): Dns =
@@ -45,6 +49,9 @@ object AppDns : Dns {
             .build()
 
     override fun lookup(hostname: String): List<InetAddress> =
+        cache.get(hostname) ?: resolve(hostname).also { cache.put(hostname, it) }
+
+    private fun resolve(hostname: String): List<InetAddress> =
         ipv4First(
             runCatching { delegate.lookup(hostname) }.getOrElse { error ->
                 // Filet de sécurité : si le DoH est injoignable (réseau HS, résolveur
@@ -68,3 +75,51 @@ object AppDns : Dns {
  */
 internal fun ipv4First(addresses: List<InetAddress>): List<InetAddress> =
     addresses.sortedBy { it is Inet6Address }
+
+/**
+ * Cache mémoire hôte -> adresses, TTL court et borné, thread-safe.
+ * Les échecs ne sont jamais mémorisés. Pas d'API Java 9+.
+ */
+internal class DnsCache(
+    private val ttlMs: Long = 5 * 60_000L,
+    private val maxEntries: Int = 200,
+    private val now: () -> Long = System::currentTimeMillis,
+) {
+    private class Entry(val addresses: List<InetAddress>, val expiresAt: Long)
+
+    // LinkedHashMap en ordre d'insertion : l'entrée la plus ancienne part la première.
+    private val map = LinkedHashMap<String, Entry>()
+
+    @Synchronized
+    fun get(host: String): List<InetAddress>? {
+        val e = map[host] ?: return null
+        if (now() >= e.expiresAt) {
+            map.remove(host)
+            return null
+        }
+        return e.addresses
+    }
+
+    @Synchronized
+    fun put(host: String, addresses: List<InetAddress>) {
+        if (addresses.isEmpty()) return
+        map.remove(host)
+        map[host] = Entry(addresses, now() + ttlMs)
+        if (map.size > maxEntries) {
+            val t = now()
+            val it = map.entries.iterator()
+            while (it.hasNext()) if (t >= it.next().value.expiresAt) it.remove()
+            while (map.size > maxEntries) {
+                val first = map.keys.iterator()
+                first.next()
+                first.remove()
+            }
+        }
+    }
+
+    @Synchronized
+    fun clear() = map.clear()
+
+    @Synchronized
+    fun size() = map.size
+}

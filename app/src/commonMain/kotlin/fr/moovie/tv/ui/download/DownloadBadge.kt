@@ -127,7 +127,7 @@ val LocalTitleDownloads = compositionLocalOf<Map<String, TitleDownloads>> { empt
  */
 @Composable
 fun ProvideTitleDownloads(content: @Composable () -> Unit) {
-    val downloads by remember { DownloadRepository().downloads }.collectAsState(initial = emptyList())
+    val downloads by remember { DownloadRepository.partages }.collectAsState(initial = emptyList())
     val byTitle = remember(downloads) { downloads.byTitle() }
     CompositionLocalProvider(LocalTitleDownloads provides byTitle, content = content)
 }
@@ -148,7 +148,7 @@ fun BoxScope.DownloadPosterBadge(mediaKey: String, compact: Boolean = false, bar
  */
 @Composable
 fun rememberActiveDownloadCount(): Int {
-    val downloads by remember { DownloadRepository().downloads }
+    val downloads by remember { DownloadRepository.partages }
         .collectAsState(initial = emptyList())
     return downloads.count {
         it.state == DownloadState.RUNNING || it.state == DownloadState.QUEUED

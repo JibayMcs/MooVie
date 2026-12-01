@@ -10,6 +10,9 @@ import fr.moovie.tv.data.sync.MoovieClock
 import fr.moovie.tv.data.store.STORE_WATCH
 import fr.moovie.tv.data.store.preferencesStore
 import fr.moovie.tv.data.store.profileStoreName
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -80,6 +83,8 @@ private const val FINISHED_AT = 0.92
 /** Plancher du seuil : sur un média court, 8 % ne font que quelques secondes. */
 private const val FINISHED_MARGIN_MS = 10_000
 
+private val EPISODE_SUFFIX = Regex("""s(\d+)e(\d+)""")
+
 /**
  * Le média est-il terminé ? Voir [FINISHED_AT].
  *
@@ -117,7 +122,7 @@ class WatchProgressRepository(
             // moment même où l'on venait d'avancer dedans.
             .filter { it.positionMs > 0 || it.queued }
             .sortedByDescending { it.updatedAt }
-    }
+    }.flowOn(Dispatchers.Default).distinctUntilChanged()
 
     /** Clés marquées comme vues ("movie:<id>", "tv:<id>:s<S>e<E>"). */
     val watched: Flow<Set<String>> = store.data.map { prefs ->
@@ -125,7 +130,7 @@ class WatchProgressRepository(
             .filter { it.name.startsWith(SEEN_PREFIX) }
             .map { it.name.removePrefix(SEEN_PREFIX) }
             .toSet()
-    }
+    }.flowOn(Dispatchers.Default).distinctUntilChanged()
 
     /** Titres mis de côté, de l'ajout le plus récent au plus ancien. */
     /**
@@ -158,7 +163,7 @@ class WatchProgressRepository(
             if (!k.name.startsWith(LATER_PREFIX)) return@mapNotNull null
             runCatching { json.decodeFromString<WatchlistEntry>(v as String) }.getOrNull()
         }.sortedByDescending { it.addedAt }
-    }
+    }.flowOn(Dispatchers.Default).distinctUntilChanged()
 
     /** Historique de visionnage, du plus récent au plus ancien. */
     val history: Flow<List<HistoryEntry>> = store.data.map { prefs ->
@@ -166,7 +171,7 @@ class WatchProgressRepository(
             if (!k.name.startsWith(HIST_PREFIX)) return@mapNotNull null
             runCatching { json.decodeFromString<HistoryEntry>(v as String) }.getOrNull()
         }.sortedByDescending { it.watchedAt }
-    }
+    }.flowOn(Dispatchers.Default).distinctUntilChanged()
 
     /**
      * Mémorise le nom, l'image et les genres d'un titre, relevés à l'ouverture
@@ -457,7 +462,7 @@ class WatchProgressRepository(
 
     /** "s1e2" → 1 à 2. (0, 0) si le suffixe manque ou ne suit pas la forme. */
     private fun parseEpisode(suffix: String?): Pair<Int, Int> {
-        val match = suffix?.let { Regex("""s(\d+)e(\d+)""").matchEntire(it) } ?: return 0 to 0
+        val match = suffix?.let { EPISODE_SUFFIX.matchEntire(it) } ?: return 0 to 0
         return (match.groupValues[1].toIntOrNull() ?: 0) to (match.groupValues[2].toIntOrNull() ?: 0)
     }
 

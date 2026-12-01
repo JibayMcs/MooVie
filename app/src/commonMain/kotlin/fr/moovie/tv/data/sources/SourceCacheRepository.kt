@@ -3,6 +3,7 @@ package fr.moovie.tv.data.sources
 import fr.moovie.tv.shared.maintenantMs
 import fr.moovie.tv.core.sources.model.EmbedLink
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import fr.moovie.tv.core.sources.usecase.isCacheComplete
 import fr.moovie.tv.data.store.preferencesStore
@@ -13,6 +14,23 @@ import fr.moovie.tv.shared.appBuildId
 import kotlinx.serialization.json.Json
 
 private const val ENTRY_PREFIX = "sources:"
+
+/**
+ * Date d'écriture d'une entrée, dans une clé à part (`sourcesat:<clé>`).
+ *
+ * L'élagage lisait `savedAt` en décodant les 80 JSON à chaque `put`. Avec cette
+ * clé, il ne lit que des entiers. Une entrée d'avant ce champ n'en a pas : elle
+ * compte pour 0, donc part la première - elle périme en six heures de toute façon.
+ */
+private const val STAMP_PREFIX = "sourcesat:"
+
+/**
+ * Noms d'entrées à retirer pour revenir à [max] : les plus anciennes d'abord.
+ * Pure, pour être vérifiée sans magasin.
+ */
+internal fun entriesToPrune(stamps: Map<String, Long>, max: Int): List<String> =
+    if (stamps.size <= max) emptyList()
+    else stamps.entries.sortedBy { it.value }.take(stamps.size - max).map { it.key }
 
 /**
  * Durée de validité d'une entrée. On ne cache que les **liens d'embed** (la page
@@ -125,6 +143,7 @@ class SourceCacheRepository {
             prefs[stringPreferencesKey(ENTRY_PREFIX + key)] = json.encodeToString(
                 CachedSources(links, maintenantMs(), providers.sorted(), appBuildId),
             )
+            prefs[longPreferencesKey(STAMP_PREFIX + key)] = maintenantMs()
             prune(prefs)
         }
     }
@@ -135,30 +154,32 @@ class SourceCacheRepository {
      */
     suspend fun invalidate(key: String) {
         if (key.isBlank()) return
-        store.edit { it.remove(stringPreferencesKey(ENTRY_PREFIX + key)) }
+        store.edit {
+            it.remove(stringPreferencesKey(ENTRY_PREFIX + key))
+            it.remove(longPreferencesKey(STAMP_PREFIX + key))
+        }
     }
 
     /** Vide tout le cache des sources. */
     suspend fun clear() {
         store.edit { prefs ->
             prefs.asMap().keys
-                .filter { it.name.startsWith(ENTRY_PREFIX) }
-                .forEach { prefs.remove(stringPreferencesKey(it.name)) }
+                .filter { it.name.startsWith(ENTRY_PREFIX) || it.name.startsWith(STAMP_PREFIX) }
+                .toList()
+                .forEach { prefs.remove(stringPreferencesKey(it.name)); prefs.remove(longPreferencesKey(it.name)) }
         }
     }
 
-    /** Garde les [MAX_ENTRIES] entrées les plus récentes. */
+    /** Garde les [MAX_ENTRIES] entrées les plus récentes, sans décoder de JSON. */
     private fun prune(prefs: androidx.datastore.preferences.core.MutablePreferences) {
-        val entries = prefs.asMap()
-            .filterKeys { it.name.startsWith(ENTRY_PREFIX) }
-            .mapNotNull { (k, v) ->
-                val saved = runCatching { json.decodeFromString<CachedSources>(v as String).savedAt }
-                    .getOrDefault(0L)
-                k.name to saved
+        val map = prefs.asMap()
+        val stamps = map.filterKeys { it.name.startsWith(ENTRY_PREFIX) }
+            .keys.associate { k ->
+                k.name to ((map[longPreferencesKey(STAMP_PREFIX + k.name.removePrefix(ENTRY_PREFIX))] as? Long) ?: 0L)
             }
-        if (entries.size <= MAX_ENTRIES) return
-        entries.sortedBy { it.second }
-            .take(entries.size - MAX_ENTRIES)
-            .forEach { (name, _) -> prefs.remove(stringPreferencesKey(name)) }
+        entriesToPrune(stamps, MAX_ENTRIES).forEach { name ->
+            prefs.remove(stringPreferencesKey(name))
+            prefs.remove(longPreferencesKey(STAMP_PREFIX + name.removePrefix(ENTRY_PREFIX)))
+        }
     }
 }

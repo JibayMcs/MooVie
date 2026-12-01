@@ -2,6 +2,7 @@ package fr.moovie.tv.ui.theme
 
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -9,7 +10,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
-import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.unit.dp
 
 /**
@@ -128,34 +129,45 @@ fun Modifier.moovieSurface(
     active: Boolean,
     selected: Boolean = false,
     pressed: Boolean = false,
-    glowAlpha: Float = 1f,
-): Modifier = drawBehind {
-    if (active || pressed) {
-        drawRect(color = if (pressed) GLASS_PRESSED else GLASS_FOCUSED)
-    }
-    if (active && glowAlpha > 0f) {
-        // Halo centré, éteint sur les bords : il éclaire le contrôle sans
-        // dessiner une seconde forme par-dessus la première.
-        drawRect(
-            brush = Brush.radialGradient(
-                colors = listOf(
-                    MOOVIE_MAGENTA.copy(alpha = 0.34f * glowAlpha),
-                    MOOVIE_VIOLET.copy(alpha = 0.16f * glowAlpha),
-                    Color.Transparent,
-                ),
-                center = Offset(size.width / 2f, size.height),
-                radius = size.maxDimension,
+    /** Lu au dessin : l'animation du halo ne recompose rien. */
+    glowAlpha: () -> Float = { 1f },
+): Modifier = drawWithCache {
+    // Le dégradé est bâti une fois par taille ; l'intensité passe par `alpha`
+    // au dessin, au lieu d'un pinceau neuf à chaque image de l'animation.
+    val halo = if (active) {
+        Brush.radialGradient(
+            colors = listOf(
+                MOOVIE_MAGENTA.copy(alpha = 0.34f),
+                MOOVIE_VIOLET.copy(alpha = 0.16f),
+                Color.Transparent,
             ),
+            center = Offset(size.width / 2f, size.height),
+            radius = size.maxDimension,
         )
+    } else {
+        null
     }
-    if (active || selected) {
-        val thickness = UNDERLINE.toPx()
-        drawRect(
-            brush = MoovieGradient,
-            topLeft = Offset(0f, size.height - thickness),
-            size = Size(size.width, thickness),
-            alpha = if (active) 1f else 0.65f,
-        )
+    val thickness = UNDERLINE.toPx()
+    onDrawBehind {
+        if (active || pressed) {
+            drawRect(color = if (pressed) GLASS_PRESSED else GLASS_FOCUSED)
+        }
+        if (halo != null) {
+            val glow = glowAlpha()
+            if (glow > 0f) {
+                // Halo centré, éteint sur les bords : il éclaire le contrôle
+                // sans dessiner une seconde forme par-dessus la première.
+                drawRect(brush = halo, alpha = glow.coerceAtMost(1f))
+            }
+        }
+        if (active || selected) {
+            drawRect(
+                brush = MoovieGradient,
+                topLeft = Offset(0f, size.height - thickness),
+                size = Size(size.width, thickness),
+                alpha = if (active) 1f else 0.65f,
+            )
+        }
     }
 }
 
@@ -165,9 +177,9 @@ fun Modifier.moovieSurface(
  * doit rester lisible d'un coup d'œil à trois mètres.
  */
 @Composable
-fun rememberGlow(active: Boolean): Float {
+fun rememberGlow(active: Boolean): State<Float> {
     return animateFloatAsState(
         targetValue = if (active) 1f else 0f,
         label = "moovieGlow",
-    ).value
+    )
 }

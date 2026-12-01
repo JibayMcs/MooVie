@@ -20,8 +20,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import coil3.compose.AsyncImage
-import coil3.gif.AnimatedImageDecoder
-import coil3.ImageLoader
+import coil3.SingletonImageLoader
 import coil3.request.ImageRequest
 import fr.moovie.tv.R
 import fr.moovie.tv.resources.Res
@@ -80,11 +79,8 @@ fun MoovieSplash(onFinished: () -> Unit) {
         if (animated) bytes = runCatching { Res.readBytes(SPLASH_FILE) }.getOrNull()
     }
 
-    val loader = remember(animated) {
-        ImageLoader.Builder(context)
-            .components { if (animated) add(AnimatedImageDecoder.Factory()) }
-            .build()
-    }
+    // Chargeur unique de l'application (décodeur animé inclus, voir MooVieApp).
+    val loader = remember { SingletonImageLoader.get(context) }
 
     val alpha by animateFloatAsState(
         targetValue = if (fading) 0f else 1f,

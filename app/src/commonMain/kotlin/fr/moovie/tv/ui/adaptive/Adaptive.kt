@@ -1,5 +1,7 @@
 package fr.moovie.tv.ui.adaptive
 
+import fr.moovie.tv.ui.components.LocalShimmerProgress
+import fr.moovie.tv.ui.components.rememberShimmerProgress
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -203,6 +205,7 @@ fun AdaptiveRoot(
         CompositionLocalProvider(
             LocalDensity provides Density(densiteReelle.density * echelle, densiteReelle.fontScale),
             LocalUiFlavor provides flavor,
+            LocalShimmerProgress provides rememberShimmerProgress(),
             LocalWidthClass provides widthClassOf(largeur),
             LocalHeightClass provides heightClassOf(hauteur),
             LocalWindowWidth provides largeur,

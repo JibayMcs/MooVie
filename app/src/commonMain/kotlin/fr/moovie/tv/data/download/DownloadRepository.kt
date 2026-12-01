@@ -1,10 +1,21 @@
 package fr.moovie.tv.data.download
 
+import fr.moovie.tv.shared.Verrou
+import fr.moovie.tv.shared.avec
 import fr.moovie.tv.shared.systemeFichiers
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import fr.moovie.tv.data.store.preferencesStore
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.shareIn
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.encodeToString
@@ -34,14 +45,8 @@ interface DownloadStore {
 class DownloadRepository : DownloadStore {
 
     private val store = preferencesStore("moovie_downloads")
-    private val json = Json { ignoreUnknownKeys = true }
-
-    override val downloads: Flow<List<Download>> = store.data.map { prefs ->
-        prefs.asMap().mapNotNull { (k, v) ->
-            if (!k.name.startsWith(PREFIX)) return@mapNotNull null
-            runCatching { json.decodeFromString<Download>(v as String) }.getOrNull()
-        }.sortedByDescending { it.createdAt }
-    }
+    /** Le flux **partagé** : un seul décodage pour tous les abonnés. */
+    override val downloads: Flow<List<Download>> get() = flowPartage(store)
 
     override suspend fun get(key: String): Download? = store.data.first()[keyOf(key)]
         ?.let { runCatching { json.decodeFromString<Download>(it) }.getOrNull() }
@@ -83,7 +88,41 @@ class DownloadRepository : DownloadStore {
 
     private fun keyOf(mediaKey: String) = stringPreferencesKey(PREFIX + mediaKey)
 
-    private companion object {
-        const val PREFIX = "dl:"
+    companion object {
+        private const val PREFIX = "dl:"
+
+        private val json = Json { ignoreUnknownKeys = true }
+        private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        private var partage: Pair<DataStore<Preferences>, Flow<List<Download>>>? = null
+
+        /**
+         * Les téléchargements, décodés **une fois** hors du thread UI.
+         *
+         * Cinq écrans collectaient chacun `store.data` et redécodaient toutes les
+         * entrées JSON à chaque émission, sur le thread principal. Ici le décodage
+         * tourne sur `Default`, ne repart que si la liste change, et s'arrête
+         * quand plus personne n'écoute. `replay = 1` plutôt qu'un `StateFlow` :
+         * `first()` doit attendre la vraie liste, pas une liste vide d'amorçage.
+         */
+        val partages: Flow<List<Download>>
+            get() = flowPartage(preferencesStore("moovie_downloads"))
+
+        private val verrou = Verrou()
+
+        private fun flowPartage(store: DataStore<Preferences>): Flow<List<Download>> = verrou.avec {
+            partage?.takeIf { it.first === store }?.let { return@avec it.second }
+            val flux = store.data
+                .map { prefs ->
+                    prefs.asMap().mapNotNull { (k, v) ->
+                        if (!k.name.startsWith(PREFIX)) return@mapNotNull null
+                        runCatching { json.decodeFromString<Download>(v as String) }.getOrNull()
+                    }.sortedByDescending { it.createdAt }
+                }
+                .flowOn(Dispatchers.Default)
+                .distinctUntilChanged()
+                .shareIn(scope, SharingStarted.WhileSubscribed(5_000), replay = 1)
+            partage = store to flux
+            flux
+        }
     }
 }

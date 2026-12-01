@@ -622,7 +622,7 @@ private fun ResultsGrid(
 ) {
     // Une fois pour toute la grille, et pas par carte : sans réseau, savoir ce
     // qui est disponible est la première chose qu'on cherche des yeux.
-    val downloadsByTitle by remember { DownloadRepository().downloads }
+    val downloadsByTitle by remember { DownloadRepository.partages }
         .collectAsState(initial = emptyList())
         .let { state -> remember(state.value) { mutableStateOf(state.value.byTitle()) } }
 

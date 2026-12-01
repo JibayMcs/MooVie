@@ -87,6 +87,15 @@ private val DISABLED_FG = Color(0xFF5A5A5A)
  * liseré aux couleurs de la bannière. [selected] garde le liseré seul, pour
  * marquer l'option retenue sans rallumer tout l'écran.
  */
+/**
+ * Le survol n'existe qu'à la souris : sur une télécommande ou au doigt, écouter
+ * l'interaction ne ferait que garder un collecteur par carte pour rien.
+ * L'interface ne change pas en cours de route, donc la branche est stable.
+ */
+@Composable
+private fun MutableInteractionSource.survolSiPointeur(): Boolean =
+    if (isPointerUi) collectIsHoveredAsState().value else false
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun MoovieButton(
@@ -118,7 +127,7 @@ fun MoovieButton(
 ) {
     val interaction = remember { MutableInteractionSource() }
     val focused by interaction.collectIsFocusedAsState()
-    val hovered by interaction.collectIsHoveredAsState()
+    val hovered = interaction.survolSiPointeur()
     val pressed by interaction.collectIsPressedAsState()
     val active = enabled && (focused || hovered)
     // Agrandissement plus sobre qu'avant : sans fond plein, un bouton qui gonfle
@@ -159,7 +168,7 @@ fun MoovieButton(
                         active = active,
                         selected = selected,
                         pressed = pressed && enabled,
-                        glowAlpha = glow,
+                        glowAlpha = { glow.value },
                     )
                 } else {
                     // Le fond d'abord, le contour ensuite : dessiné derrière le
@@ -432,7 +441,7 @@ fun MoovieCard(
 ) {
     val interaction = remember { MutableInteractionSource() }
     val focused by interaction.collectIsFocusedAsState()
-    val hovered by interaction.collectIsHoveredAsState()
+    val hovered = interaction.survolSiPointeur()
     val active = focused || hovered
     val scale by animateFloatAsState(if (active) focusedScale else 1f, label = "moovieCardScale")
 
@@ -559,8 +568,10 @@ fun MoovieMarqueeText(
         softWrap = false,
         overflow = if (active) TextOverflow.Clip else TextOverflow.Ellipsis,
         modifier = if (active) {
+            // Borné : un défilement perpétuel redessine la carte tant qu'elle a
+            // le focus. Deux passages suffisent à lire un titre long.
             modifier.basicMarquee(
-                iterations = Int.MAX_VALUE,
+                iterations = 2,
                 initialDelayMillis = 900,
                 repeatDelayMillis = 900,
             )

@@ -3,6 +3,7 @@ package fr.moovie.tv.data.sources
 import fr.moovie.tv.shared.maintenantMs
 import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import fr.moovie.tv.core.sources.usecase.isMeasureFresh
 import fr.moovie.tv.data.store.preferencesStore
@@ -13,6 +14,9 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
 private const val ENTRY_PREFIX = "measure:"
+
+/** Date d'écriture, à part : l'élagage ne décode plus les 400 JSON. Voir [entriesToPrune]. */
+private const val STAMP_PREFIX = "measureat:"
 
 /** Voir [SourceCacheRepository] : même raison, même ordre de grandeur. */
 private const val MAX_ENTRIES = 400
@@ -99,6 +103,7 @@ class StreamMeasureRepository {
             prefs[stringPreferencesKey(ENTRY_PREFIX + url)] = json.encodeToString(
                 StreamMeasure(heights, playable, now, appVersionName),
             )
+            prefs[longPreferencesKey(STAMP_PREFIX + url)] = now
             prune(prefs)
         }
     }
@@ -113,23 +118,22 @@ class StreamMeasureRepository {
     suspend fun clear() {
         store.edit { prefs ->
             prefs.asMap().keys
-                .filter { it.name.startsWith(ENTRY_PREFIX) }
-                .forEach { prefs.remove(stringPreferencesKey(it.name)) }
+                .filter { it.name.startsWith(ENTRY_PREFIX) || it.name.startsWith(STAMP_PREFIX) }
+                .toList()
+                .forEach { prefs.remove(stringPreferencesKey(it.name)); prefs.remove(longPreferencesKey(it.name)) }
         }
     }
 
-    /** Garde les [MAX_ENTRIES] mesures les plus récentes. */
+    /** Garde les [MAX_ENTRIES] mesures les plus récentes, sans décoder de JSON. */
     private fun prune(prefs: MutablePreferences) {
-        val entries = prefs.asMap()
-            .filterKeys { it.name.startsWith(ENTRY_PREFIX) }
-            .map { (k, v) ->
-                val saved = runCatching { json.decodeFromString<StreamMeasure>(v as String).savedAt }
-                    .getOrDefault(0L)
-                k.name to saved
+        val map = prefs.asMap()
+        val stamps = map.filterKeys { it.name.startsWith(ENTRY_PREFIX) }
+            .keys.associate { k ->
+                k.name to ((map[longPreferencesKey(STAMP_PREFIX + k.name.removePrefix(ENTRY_PREFIX))] as? Long) ?: 0L)
             }
-        if (entries.size <= MAX_ENTRIES) return
-        entries.sortedBy { it.second }
-            .take(entries.size - MAX_ENTRIES)
-            .forEach { (name, _) -> prefs.remove(stringPreferencesKey(name)) }
+        entriesToPrune(stamps, MAX_ENTRIES).forEach { name ->
+            prefs.remove(stringPreferencesKey(name))
+            prefs.remove(longPreferencesKey(STAMP_PREFIX + name.removePrefix(ENTRY_PREFIX)))
+        }
     }
 }

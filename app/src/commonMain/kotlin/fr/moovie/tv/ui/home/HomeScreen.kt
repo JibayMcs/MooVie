@@ -1,7 +1,19 @@
 package fr.moovie.tv.ui.home
 
 import fr.moovie.tv.shared.formaterDecimal
-import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.requiredHeight
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.zIndex
+import fr.moovie.tv.ui.adaptive.isPointerUi
+import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.debounce
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
@@ -59,11 +71,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.runtime.derivedStateOf
-import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.text.font.FontWeight
 import fr.moovie.tv.ui.theme.MoovieShape
 import androidx.compose.ui.draw.blur
@@ -164,6 +174,7 @@ import androidx.compose.foundation.clickable
  * Écran d'accueil partagé TV + desktop : état hoisté (le ViewModel reste
  * côté plateforme tant que les repos DataStore vivent en androidMain).
  */
+@OptIn(FlowPreview::class)
 @Composable
 fun HomeScreenContent(
     state: HomeState,
@@ -197,8 +208,19 @@ fun HomeScreenContent(
     onRemoveFromWatchlist: (String) -> Unit = {},
     onAddToWatchlist: (TmdbItem) -> Unit = {},
 ) {
-    // Élément focalisé (D-pad) ou survolé → alimente le hero et le fond.
-    var focused by remember { mutableStateOf<HeroTarget?>(null) }
+    // Élément focalisé (D-pad) ou survolé. **Jamais lu dans ce corps** : chaque
+    // appui sur le D-pad l'écrit, et le lire ici recomposerait tout l'écran.
+    // Seul `snapshotFlow` (ci-dessous) l'observe.
+    val focused = remember { mutableStateOf<HeroTarget?>(null) }
+    // Cible du héros : `focused` **après anti-rebond**. Un balayage rapide d'une
+    // rangée ne recharge donc pas une image de fond par carte traversée.
+    // Lue seulement par les lambdas passés à `HeroBackdrop` et au héros.
+    val heroTarget = remember { mutableStateOf<HeroTarget?>(null) }
+    LaunchedEffect(Unit) {
+        snapshotFlow { focused.value }
+            .debounce(DELAI_HEROS_MS)
+            .collect { heroTarget.value = it }
+    }
     var watchlistMenuFor by remember { mutableStateOf<WatchlistEntry?>(null) }
     var catalogMenuFor by remember { mutableStateOf<TmdbItem?>(null) }
     // Clés déjà mises de côté : sert au badge des affiches du catalogue et au
@@ -215,6 +237,8 @@ fun HomeScreenContent(
     // Voir RowSlot : la liste doit pouvoir être recalée à la main.
     val rowsState = rememberLazyListState()
     val rowsScope = rememberCoroutineScope()
+    // Un seul défilement à la fois, quelle que soit la rangée qui le demande.
+    val caleur = remember(rowsState, rowsScope) { CaleurRangee(rowsState, rowsScope) }
 
     // Les créneaux réellement affichés, dans l'ordre voulu par l'utilisateur.
     // « Reprendre » et « Ma liste » gardent leur place dans la disposition, mais
@@ -242,7 +266,9 @@ fun HomeScreenContent(
             null -> null
         }
     }
-    val featured = focused ?: fallback
+    // Fournisseur plutôt que valeur : la lecture de l'état se fait là où
+    // l'on dessine, pas ici.
+    val featuredProvider: () -> HeroTarget? = remember(fallback) { { heroTarget.value ?: fallback } }
 
     // Abonnement unique de l'écran : les trois sortes de cartes y puisent
     // leur pastille « hors ligne » sans que les rangées aient à la convoyer.
@@ -278,75 +304,24 @@ fun HomeScreenContent(
         // que des fractions de la surface qu'il peint.
         val hauteurFond = if (auDoigtIci) hauteurHeros else HAUTEUR_NAV + hauteurHeros
         val fondFrac = (hauteurFond / hauteurDispo).coerceIn(0.05f, 1f)
-        // Backdrop dynamique avec fondu enchaîné quand l'élément focalisé change.
-        Crossfade(
-            targetState = featured?.backdropUrl(),
-            label = "homeBackdrop",
-            modifier = Modifier.fillMaxSize(),
-        ) { url ->
-            if (url != null) {
-                AsyncImage(
-                    model = url,
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    // **Nette, et seulement en haut.**
-                    //
-                    // Elle était floutée à 28 points sur toute la page, puis
-                    // noyée sous un aplat à 60 % : autant dire une texture. La
-                    // fiche de détails a montré l'inverse — une image qu'on
-                    // voit vaut mieux qu'une ambiance qu'on devine —, et la
-                    // même image sert ici de fond au titre mis en avant.
-                    //
-                    // Elle ne couvre plus que la moitié haute : en dessous
-                    // commencent les rangées d'affiches, et une image derrière
-                    // des affiches, c'est deux images l'une sur l'autre.
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        // Exactement la boîte du héros, barre comprise. Une
-                        // fraction de la page ne marche plus depuis que le
-                        // héros prend l'écran entier : l'image s'arrêtait au
-                        // milieu de lui, et sa moitié basse — celle qui porte
-                        // le titre — retombait sur du noir.
-                        .height(hauteurFond)
-                        .align(Alignment.TopCenter),
-                )
-            }
-        }
-        // **Deux dégradés, comme sur la fiche.**
+        // **Le fond n'est plus peint à la racine mais dans le héros.** Il défile
+        // avec lui, et ce qui est derrière les rangées est le fond uni de la
+        // page : plus de couche hors écran pour fondre le haut de la liste.
         //
-        // Le latéral protège la colonne de gauche, celle qui porte le titre :
-        // sans lui, un backdrop clair de ce côté rend un titre blanc illisible.
-        // Le vertical raccorde l'image aux rangées et l'éteint avant qu'elles ne
-        // commencent — c'est ce qui évite qu'une affiche se découpe sur un ciel.
-        Box(
-            modifier = Modifier.fillMaxSize().background(
-                Brush.horizontalGradient(
-                    0f to MOOVIE_BG,
-                    0.55f to Color(0x000A0A0A),
-                ),
-            ),
-        )
-        Box(
-            modifier = Modifier.fillMaxSize().background(
-                Brush.verticalGradient(
-                    // Le voile s'ancre sur le bas de l'image, comme sur la
-                    // fiche : le bloc de texte du héros y a la même hauteur
-                    // physique quel que soit l'écran, et une fraction le
-                    // couvrirait trop ou pas assez selon la taille.
-                    0f to Color(0x000A0A0A),
-                    (fondFrac - 0.30f).coerceAtLeast(0.05f) to Color(0x1A0A0A0A),
-                    (fondFrac - 0.12f).coerceAtLeast(0.10f) to Color(0x990A0A0A),
-                    fondFrac to MOOVIE_BG,
-                ),
-            ),
-        )
+        // Hauteur de la barre du haut (nav sur TV/desktop, nom au doigt), qui
+        // **recouvre** désormais la liste. Sur TV elle est connue ; au doigt le
+        // nom se mesure.
+        val densite = LocalDensity.current
+        var hauteurBarre by remember { mutableStateOf(HAUTEUR_NAV) }
+        // Au doigt, 16 dp séparent encore la barre de la première rangée.
+        val decalageHaut = hauteurBarre + if (auDoigtIci) 16.dp else 0.dp
 
         // Marges horizontales portées par les enfants (contentPadding pour les
         // rangées) : les conteneurs scrollables s'étendent jusqu'aux bords de
         // l'écran et ne rognent plus les cartes/boutons agrandis par le focus.
         // Marges verticales resserrées : chaque dp repris ici va au bloc
         // « titre + rangée », qui doit tenir en entier sous un héros fixe.
-        Column(
+        Box(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(top = 0.dp, bottom = 16.dp),
@@ -400,7 +375,7 @@ fun HomeScreenContent(
             // mis en avant. Même correctif que sur la fiche de détails, où
             // atteindre le bouton principal ramène la page en haut.
             val retourEnHaut = Modifier.onFocusChanged { etat ->
-                if (etat.isFocused) rowsScope.launch { rowsState.animateScrollToItem(0) }
+                if (etat.isFocused) caleur.caler(0, 0L)
             }
             val navDown = retourEnHaut.onPreviewKeyEvent { event ->
                 if (event.type != KeyEventType.KeyDown || event.key != Key.DirectionDown) {
@@ -446,26 +421,58 @@ fun HomeScreenContent(
             // Il prend donc le fond de la page dès le premier point de
             // défilement, et le rend dès qu'on revient en haut. En fondu, parce
             // que c'est un fond qui change, pas un élément qui apparaît.
-            if (useBottomNav) {
-                val defile by remember {
-                    derivedStateOf {
-                        rowsState.firstVisibleItemIndex > 0 ||
-                            rowsState.firstVisibleItemScrollOffset > 0
-                    }
+            // **La barre recouvre la liste, et se remplit quand la page défile.**
+            //
+            // Elle n'est plus un bloc au-dessus de la liste (qui la bornait et
+            // obligeait à fondre son bord haut dans une couche hors écran) mais
+            // une surimpression : dès le premier point de défilement elle prend
+            // le fond de la page et un dégradé opaque → transparent de
+            // `FONDU_HAUT` en prolonge le bas. Tout est dessiné par `drawBehind`,
+            // en phase de dessin : aucune recomposition, aucune couche.
+            val defile by remember {
+                derivedStateOf {
+                    rowsState.firstVisibleItemIndex > 0 ||
+                        rowsState.firstVisibleItemScrollOffset > 0
                 }
-                val fondBandeau by animateColorAsState(
-                    if (defile) MOOVIE_BG else Color.Transparent,
-                    label = "fondNom",
-                )
-                // Le fond au conteneur, le dégradé au texte. Posés sur le même
-                // nœud, `fillMaxWidth` étirait le dégradé sur toute la largeur
-                // de l'écran : les lettres, qui n'en occupent qu'un cinquième,
+            }
+            val voileBarre by animateFloatAsState(if (defile) 1f else 0f, label = "voileBarre")
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .zIndex(1f)
+                    .fillMaxWidth()
+                    .onSizeChanged { taille ->
+                        val h = with(densite) { taille.height.toDp() }
+                        if (h != hauteurBarre) hauteurBarre = h
+                    }
+                    .drawBehind {
+                        val a = voileBarre
+                        if (a > 0f) {
+                            val fondu = FONDU_HAUT.toPx()
+                            drawRect(MOOVIE_BG, size = Size(size.width, size.height), alpha = a)
+                            drawRect(
+                                brush = Brush.verticalGradient(
+                                    colors = listOf(MOOVIE_BG, Color.Transparent),
+                                    startY = size.height,
+                                    endY = size.height + fondu,
+                                ),
+                                topLeft = Offset(0f, size.height),
+                                size = Size(size.width, fondu),
+                                alpha = a,
+                            )
+                        }
+                    },
+            ) {
+            if (useBottomNav) {
+                // Le fond est porté par la surimpression ci-dessus ; le dégradé
+                // de l'identité reste au texte. Posés sur le même nœud,
+                // `fillMaxWidth` étirait le dégradé sur toute la largeur de
+                // l'écran : les lettres, qui n'en occupent qu'un cinquième,
                 // n'attrapaient plus que son orange, et l'identité à trois
                 // teintes se lisait comme une teinte unique.
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(fondBandeau)
                         .padding(horizontal = margePage(), vertical = 6.dp),
                 ) {
                     Text(
@@ -535,6 +542,7 @@ fun HomeScreenContent(
                     )
                 }
             }
+            }
             // Le wordmark « Moo-vie » et sa rangée dédiée sont partis : ils
             // coûtaient ~56 dp de haut pour une information qu'on connaît déjà
             // (on est dans l'app). Récupérés, ils laissent enfin passer une
@@ -548,19 +556,17 @@ fun HomeScreenContent(
             // Le fond flou, lui, reste : il ne prétend rien, il habille.
             // Le héros ne vit plus ici : il est devenu le premier élément de
             // la liste défilante, en pleine hauteur. Voir plus bas.
-            if (useBottomNav) Spacer(Modifier.height(16.dp))
-
             when (val s = state) {
                 // Deux rangées fantômes, à la largeur réelle des cartes : rien
                 // ne se réorganise quand les vraies affiches arrivent. C'est ce
                 // qu'un « Chargement… » centré ne peut pas faire.
                 HomeState.Loading -> Column(
-                    modifier = Modifier.padding(horizontal = margePage()),
+                    modifier = Modifier.padding(top = decalageHaut).padding(horizontal = margePage()),
                     verticalArrangement = Arrangement.spacedBy(24.dp),
                 ) {
                     repeat(2) { SkeletonRail(posterWidth = POSTER_WIDTH) }
                 }
-                is HomeState.NeedsApiKey -> Column(modifier = Modifier.padding(horizontal = margePage())) {
+                is HomeState.NeedsApiKey -> Column(modifier = Modifier.padding(top = decalageHaut).padding(horizontal = margePage())) {
                     Text(s.reason)
                     Spacer(Modifier.height(16.dp))
                     MoovieButton(onClick = onOpenSettings) { Text(stringResource(Res.string.home_open_settings)) }
@@ -571,38 +577,18 @@ fun HomeScreenContent(
                     // ceux gagnés sur les affiches, sont ce qui fait tenir le
                     // titre de la rangée suivante en bas d'écran.
                     verticalArrangement = Arrangement.spacedBy(16.dp),
-                    contentPadding = PaddingValues(bottom = 48.dp),
-                    // **Les rangées s'éteignent en haut au lieu d'être coupées.**
-                    //
-                    // La liste est bornée par le bas de la barre de navigation :
-                    // ce qui la traverse est tranché net, et une rangée à demi
-                    // sortie s'arrête sur une ligne droite en travers des
-                    // affiches. On lit une image tronquée, pas un défilement.
-                    //
-                    // Un rectangle noir posé par-dessus ne conviendrait pas : ce
-                    // qu'il y a derrière la liste n'est pas noir mais l'affiche
-                    // floutée de la page, et il ferait une bande sombre là où
-                    // l'on veut une transition. On efface donc les pixels de la
-                    // liste plutôt que de les recouvrir — `DstIn` avec un
-                    // dégradé d'opacité — et c'est le fond qui reparaît dessous.
-                    //
-                    // `compositingStrategy` est indispensable : sans couche
-                    // hors écran, le mélange s'appliquerait à tout ce qui est
-                    // déjà dessiné et effacerait la page entière.
-                    modifier = Modifier
-                        .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-                        .drawWithContent {
-                            drawContent()
-                            drawRect(
-                                brush = Brush.verticalGradient(
-                                    colors = listOf(Color.Transparent, Color.Black),
-                                    startY = 0f,
-                                    endY = FONDU_HAUT.toPx(),
-                                ),
-                                size = Size(size.width, FONDU_HAUT.toPx()),
-                                blendMode = BlendMode.DstIn,
-                            )
-                        },
+                    // Le haut réserve la place de la barre qui recouvre la liste :
+                    // au repos le héros commence dessous (et son image remonte
+                    // derrière la barre), et un défilement cale les rangées sous
+                    // elle, pas dessous.
+                    contentPadding = PaddingValues(top = decalageHaut, bottom = 48.dp),
+                    // **Plus de fondu hors écran.** Les rangées s'éteignaient en
+                    // haut par un mélange d'effacement dans une couche hors écran pleine
+                    // largeur, repeinte à chaque image où quelque chose bouge :
+                    // intenable sur un GPU Mali-450. C'est maintenant la barre
+                    // qui s'opacifie par-dessus (voir `voileBarre`), sur un fond
+                    // de page uni.
+                    modifier = Modifier.fillMaxSize(),
                 ) {
                     // **Le héros prend l'écran, et les rangées commencent
                     // dessous.**
@@ -621,6 +607,9 @@ fun HomeScreenContent(
                     // ne dit qu'il y a des rangées plus bas, et l'accueil
                     // ressemble à une affiche.
                     item(key = "heros") {
+                        // Lu ici, dans la portée de l'élément : seul le héros
+                        // se recompose quand la cible change.
+                        val featured = featuredProvider()
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -656,6 +645,13 @@ fun HomeScreenContent(
                             // que fait toute application de streaming sur
                             // téléphone, et c'est ce qui donne à l'accueil un
                             // sujet au lieu d'une liste.
+                            HeroBackdrop(
+                                cible = featuredProvider,
+                                hauteur = hauteurFond,
+                                fondFrac = fondFrac,
+                                decalageHaut = decalageHaut,
+                                modifier = Modifier.align(Alignment.TopStart),
+                            )
                             Hero(featured, modifier = Modifier.align(Alignment.BottomStart))
                         }
                     }
@@ -670,13 +666,13 @@ fun HomeScreenContent(
                         // sur le héros, la rangée sortait de l'écran et le focus
                         // s'en allait avec elle. On restait alors prisonnier de
                         // la barre de navigation, Bas ne faisant rien du tout.
-                        RowSlot(index + decalageHeros, rowsState, rowsScope) {
+                        RowSlot(index + decalageHeros, caleur) {
                             when (slot) {
                                 HomeSlot.Resume -> ResumeRow(
                                     entries = resume,
                                     onResume = onResume,
                                     onMenu = { resumeMenuFor = it },
-                                    onFocusEntry = { focused = HeroTarget.Resume(it) },
+                                    onFocusEntry = { focused.value = HeroTarget.Resume(it) },
                                     firstFocus = entry,
                                 )
 
@@ -684,7 +680,7 @@ fun HomeScreenContent(
                                     entries = watchlist,
                                     onOpenTitle = onOpenTitle,
                                     onMenu = { watchlistMenuFor = it },
-                                    onFocusEntry = { focused = HeroTarget.Watchlist(it) },
+                                    onFocusEntry = { focused.value = HeroTarget.Watchlist(it) },
                                     firstFocus = entry,
                                 )
 
@@ -692,7 +688,7 @@ fun HomeScreenContent(
                                     row = slot.row,
                                     watched = watched,
                                     onOpenTitle = onOpenTitle,
-                                    onFocusItem = { focused = HeroTarget.Catalog(it) },
+                                    onFocusItem = { focused.value = HeroTarget.Catalog(it) },
                                     watchlistKeys = watchlistKeys,
                                     onMenu = { catalogMenuFor = it },
                                     onSeeMore = onOpenCatalogGenre,
@@ -736,6 +732,73 @@ fun HomeScreenContent(
             )
         }
     }
+    }
+}
+
+private fun cleDe(item: TmdbItem): String = (if (item.isTv) "tv:" else "movie:") + item.id
+
+/** Délai d'anti-rebond de la cible du héros (voir `heroTarget`). */
+private const val DELAI_HEROS_MS = 250L
+
+/**
+ * Image de fond du héros et ses dégradés, **dans** l'élément héros de la liste :
+ * elle défile avec lui.
+ *
+ * La cible arrive par lambda et n'est lue qu'ici, pour que le changement
+ * d'image ne recompose que ce composable. Pas de fondu enchaîné : deux images
+ * pleine largeur superposées coûtent trop sur un GPU Mali-450. Le décodage est
+ * borné par la taille de la boîte (Coil lit les contraintes de mise en page),
+ * donc à la zone du héros.
+ *
+ * Les deux dégradés, latéral (protège la colonne du titre) et vertical
+ * (raccorde l'image aux rangées), sont fusionnés en un seul dessin, limité à
+ * cette zone ; en dessous c'est le fond uni de la page.
+ */
+@Composable
+private fun HeroBackdrop(
+    cible: () -> HeroTarget?,
+    hauteur: Dp,
+    fondFrac: Float,
+    decalageHaut: Dp,
+    modifier: Modifier = Modifier,
+) {
+    val url = cible()?.backdropUrl() ?: return
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            // Déborde vers le haut, derrière la barre, qui recouvre la liste.
+            .requiredHeight(hauteur)
+            .offset(y = -decalageHaut)
+            .drawWithCache {
+                val lateral = Brush.horizontalGradient(
+                    0f to MOOVIE_BG,
+                    0.55f to Color(0x000A0A0A),
+                    endX = size.width,
+                )
+                // Le voile s'ancre sur le bas de l'image, comme sur la fiche : le
+                // bloc de texte du héros y a la même hauteur physique quel que
+                // soit l'écran. Les positions étaient des fractions de la page ;
+                // ramenées ici à la boîte.
+                val vertical = Brush.verticalGradient(
+                    0f to Color(0x000A0A0A),
+                    ((fondFrac - 0.30f).coerceAtLeast(0.05f) / fondFrac).coerceIn(0f, 1f) to Color(0x1A0A0A0A),
+                    ((fondFrac - 0.12f).coerceAtLeast(0.10f) / fondFrac).coerceIn(0f, 1f) to Color(0x990A0A0A),
+                    1f to MOOVIE_BG,
+                    endY = size.height,
+                )
+                onDrawWithContent {
+                    drawContent()
+                    drawRect(lateral)
+                    drawRect(vertical)
+                }
+            },
+    ) {
+        AsyncImage(
+            model = url,
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.fillMaxSize(),
+        )
     }
 }
 
@@ -821,11 +884,30 @@ private val BLOC_TEXTE_HEROS = 150.dp
  * elle. En l'alignant explicitement, tout l'espace gagné passe en bas — là où
  * le titre de la rangée suivante doit apparaître.
  */
+/**
+ * Un seul défilement de rangée à la fois : chaque nouvelle demande annule la
+ * précédente (une en attente de son délai, ou en cours d'animation), au lieu de
+ * les empiler quand le focus traverse plusieurs rangées d'affilée.
+ */
+private class CaleurRangee(
+    private val state: LazyListState,
+    private val scope: CoroutineScope,
+) {
+    private var job: Job? = null
+
+    fun caler(index: Int, delaiMs: Long) {
+        job?.cancel()
+        job = scope.launch {
+            if (delaiMs > 0) delay(delaiMs)
+            state.animateScrollToItem(index)
+        }
+    }
+}
+
 @Composable
 private fun RowSlot(
     index: Int,
-    state: LazyListState,
-    scope: CoroutineScope,
+    caleur: CaleurRangee,
     content: @Composable () -> Unit,
 ) {
     Box(
@@ -834,10 +916,7 @@ private fun RowSlot(
             // sur la même prise de focus et s'exécute après nous. Sans ce
             // décalage il écrase l'alignement, et la rangée retombe collée en
             // bas du cadre — c'est exactement ce qu'on cherche à éviter.
-            if (it.hasFocus) scope.launch {
-                delay(80)
-                state.animateScrollToItem(index)
-            }
+            if (it.hasFocus) caleur.caler(index, 80L)
         },
     ) {
         content()
@@ -1150,12 +1229,13 @@ private fun ResumeMenuDialog(
  */
 @Composable
 private fun Modifier.heroSubject(onActive: () -> Unit): Modifier {
+    val base = this.onFocusChanged { if (it.isFocused) onActive() }
+    // Pas de pointeur (TV, doigt) : ni source d'interaction ni effet par carte.
+    if (!isPointerUi) return base
     val hoverSource = remember { MutableInteractionSource() }
     val hovered by hoverSource.collectIsHoveredAsState()
     LaunchedEffect(hovered) { if (hovered) onActive() }
-    return this
-        .onFocusChanged { if (it.isFocused) onActive() }
-        .hoverable(hoverSource)
+    return base.hoverable(hoverSource)
 }
 
 @Composable
@@ -1239,13 +1319,20 @@ private fun CatalogRow(
         // Repli local : même sans cible fournie par l'appelant, la rangée doit
         // pouvoir ramener le focus sur sa première carte quand on l'atteint.
         val entryFocus = firstFocus ?: remember { FocusRequester() }
+        // Les clés doivent être uniques : un doublon de l'API ferait planter la liste.
+        val items = remember(row) { row.items.distinctBy { cleDe(it) } }
         MoovieRail(listState, firstFocus = entryFocus) {
             LazyRow(
                 state = listState,
                 horizontalArrangement = Arrangement.spacedBy(16.dp),
                 contentPadding = PaddingValues(horizontal = margePage(), vertical = 12.dp),
             ) {
-                itemsIndexed(row.items) { index, item ->
+                itemsIndexed(
+                    items = items,
+                    // Un film et une série peuvent partager le même identifiant.
+                    key = { _, item -> cleDe(item) },
+                    contentType = { _, _ -> "affiche" },
+                ) { index, item ->
                     MooviePosterCard(
                         posterUrl = item.posterUrl(),
                         titre = item.displayTitle,
@@ -1278,7 +1365,7 @@ private fun CatalogRow(
                 // genre du catalogue, donc elles savent où renvoyer. Une rangée
                 // de tendances n'a aucune page équivalente à rouvrir.
                 row.open?.let { selection ->
-                    item(key = "more") { SeeMoreCard(onClick = { onSeeMore(selection) }) }
+                    item(key = "more", contentType = "plus") { SeeMoreCard(onClick = { onSeeMore(selection) }) }
                 }
             }
         }

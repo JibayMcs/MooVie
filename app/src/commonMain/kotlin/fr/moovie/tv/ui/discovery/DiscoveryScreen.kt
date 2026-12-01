@@ -356,7 +356,7 @@ private fun Mains(
     // Une transition pour toute la page. Voir la note de tête : c'est ce qui
     // sépare 60 images par seconde d'un diaporama sur la box.
     val respiration = rememberInfiniteTransition(label = "flottement")
-    val phase by respiration.animateFloat(
+    val phase = respiration.animateFloat(
         initialValue = 0f,
         targetValue = (2 * PI).toFloat(),
         animationSpec = infiniteRepeatable(
@@ -374,7 +374,7 @@ private fun Mains(
             Main(
                 groupe = groupe,
                 mood = mood,
-                phase = phase,
+                phase = { phase.value },
                 teinte = teinteDe(groupe.kind),
                 watchlistKeys = watchlistKeys,
                 onOpenTitle = onOpenTitle,
@@ -391,7 +391,7 @@ private fun Mains(
 private fun Main(
     groupe: DiscoveryGroup,
     mood: MoodAnswers,
-    phase: Float,
+    phase: () -> Float,
     teinte: Color,
     watchlistKeys: Set<String>,
     onOpenTitle: (Int, Boolean) -> Unit,
@@ -643,7 +643,7 @@ private fun VoirPlusCard(
     restantes: Int,
     index: Int,
     total: Int,
-    phase: Float,
+    phase: () -> Float,
     teinte: Color,
     largeur: Dp,
     onClick: () -> Unit,
@@ -676,7 +676,7 @@ private fun VoirPlusCard(
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer {
-                    val flottement = kotlin.math.sin(phase + index * 0.73f) * AMPLITUDE
+                    val flottement = kotlin.math.sin(phase() + index * 0.73f) * AMPLITUDE
                     translationY = montee + flottement
                     rotationZ = rotation
                     scaleX = echelle
@@ -759,7 +759,7 @@ private fun Carte(
     index: Int,
     total: Int,
     active: Boolean,
-    phase: Float,
+    phase: () -> Float,
     teinte: Color,
     largeur: Dp,
     dansLaListe: Boolean,
@@ -817,7 +817,7 @@ private fun Carte(
                     // par index. Le pas est volontairement irrationnel, sinon
                     // les cartes finissent par battre ensemble et l'effet
                     // devient mécanique.
-                    val flottement = kotlin.math.sin(phase + index * 0.73f) * AMPLITUDE
+                    val flottement = kotlin.math.sin(phase() + index * 0.73f) * AMPLITUDE
                     translationY = montee + flottement
                     rotationZ = rotation
                     scaleX = echelle

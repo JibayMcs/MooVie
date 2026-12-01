@@ -108,9 +108,12 @@ internal class LocalStreamProxy(
      * le segment courant, celui qu'il précharge — et une file séquentielle les
      * ferait s'attendre, ce qui se verrait à l'image.
      */
-    private val workers = Executors.newCachedThreadPool { runnable ->
+    private val workers = java.util.concurrent.ThreadPoolExecutor(
+        16, 16, 30L, java.util.concurrent.TimeUnit.SECONDS,
+        java.util.concurrent.LinkedBlockingQueue<Runnable>(),
+    ) { runnable ->
         Thread(runnable, "moovie-stream-proxy").apply { isDaemon = true }
-    }
+    }.apply { allowCoreThreadTimeOut(true) }
 
     @Volatile
     private var running = true

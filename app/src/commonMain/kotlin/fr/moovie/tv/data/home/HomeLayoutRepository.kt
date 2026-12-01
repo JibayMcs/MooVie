@@ -8,6 +8,7 @@ import fr.moovie.tv.data.store.preferencesStore
 import fr.moovie.tv.data.store.profileStoreName
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -49,7 +50,7 @@ class HomeLayoutRepository(
      */
     val layout: Flow<List<HomeLayoutEntry>> = store.data.map { prefs ->
         mergeHomeLayout(decode(prefs[LAYOUT]))
-    }
+    }.distinctUntilChanged()
 
     /** Les seuls genres épinglés, pour l'état des boutons du catalogue. */
     val pinnedGenres: Flow<List<PinnedGenre>> =

@@ -88,7 +88,7 @@ fun DetailsScreen(
     // Indexés par le lien d'embed dont ils sont partis : c'est la seule façon
     // de savoir **quelle ligne** allumer dans le panneau des sources.
     val seasonDownload by viewModel.seasonDownload.collectAsStateWithLifecycle(initialValue = null)
-    val downloadsBySource by remember { DownloadRepository().downloads }
+    val downloadsBySource by remember { DownloadRepository.partages }
         .collectAsStateWithLifecycle(initialValue = emptyList())
     val watched by viewModel.watched.collectAsStateWithLifecycle()
     val resume by viewModel.resume.collectAsStateWithLifecycle()
@@ -261,6 +261,9 @@ fun DetailsScreen(
                         hoster = viewModel.playingLink?.hoster.orEmpty(),
                         language = viewModel.playingLink?.language.orEmpty(),
                         alternatives = viewModel.playbackAlternatives(),
+                        sourceLinks = viewModel.playbackSourceLinks(),
+                        sourceHeights = viewModel.playbackSourceHeights(),
+                        sourceDead = viewModel.playbackSourceDead(),
                     ),
                 )
             }

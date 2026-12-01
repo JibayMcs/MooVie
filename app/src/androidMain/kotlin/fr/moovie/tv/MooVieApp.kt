@@ -2,6 +2,12 @@ package fr.moovie.tv
 
 import android.app.Application
 import android.content.Context
+import android.os.Build
+import coil3.ImageLoader
+import coil3.PlatformContext
+import coil3.SingletonImageLoader
+import coil3.gif.AnimatedImageDecoder
+import fr.moovie.tv.data.net.moovieImageLoaderBuilder
 import fr.moovie.tv.data.net.AppDns
 import fr.moovie.tv.data.net.Connectivity
 import fr.moovie.tv.data.settings.LocaleManager
@@ -19,7 +25,7 @@ import kotlinx.coroutines.launch
  * dès le démarrage puis à chaque changement dans les réglages (le résolveur est
  * mutable et thread-safe).
  */
-class MooVieApp : Application() {
+class MooVieApp : Application(), SingletonImageLoader.Factory {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
@@ -32,6 +38,17 @@ class MooVieApp : Application() {
         appContext = base
         super.attachBaseContext(LocaleManager.wrap(base))
     }
+
+    // Chargeur unique : écrans, splash et notification passent par lui.
+    // ARGB_8888 conservé : Coil 3.0.4 n'a plus d'allowRgb565 (seul bitmapConfig
+    // existe, valable pour toute image) et RGB_565 casserait les logos transparents.
+    override fun newImageLoader(context: PlatformContext): ImageLoader =
+        moovieImageLoaderBuilder(context)
+            .components {
+                // WebP animé du splash : ImageDecoder n'existe qu'à partir d'Android 9.
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) add(AnimatedImageDecoder.Factory())
+            }
+            .build()
 
     override fun onCreate() {
         super.onCreate()

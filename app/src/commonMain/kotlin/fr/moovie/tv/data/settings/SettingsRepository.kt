@@ -11,6 +11,7 @@ import fr.moovie.tv.core.subtitles.model.SubtitleStyle
 import fr.moovie.tv.data.net.DohProvider
 import fr.moovie.tv.data.store.preferencesStore
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 
 /**
@@ -23,7 +24,7 @@ class SettingsRepository {
     private val store = preferencesStore("moovie_settings")
 
     val tmdbApiKey: Flow<String> =
-        store.data.map { it[TMDB_API_KEY].orEmpty() }
+        store.data.map { it[TMDB_API_KEY].orEmpty() }.distinctUntilChanged()
 
     /**
      * L'installation a-t-elle été menée à son terme ?

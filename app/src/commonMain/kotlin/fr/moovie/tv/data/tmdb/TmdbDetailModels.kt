@@ -39,7 +39,7 @@ data class MovieDetails(
     @SerialName("belongs_to_collection") val collection: CollectionRef? = null,
 ) {
     val year: String? get() = releaseDate?.take(4)?.ifBlank { null }
-    fun backdropUrl() = backdropPath?.let { "https://image.tmdb.org/t/p/w1280$it" }
+    fun backdropUrl(size: String = "w1280") = backdropPath?.let { "https://image.tmdb.org/t/p/$size$it" }
     fun posterUrl() = posterPath?.let { "https://image.tmdb.org/t/p/w342$it" }
 }
 
@@ -114,7 +114,7 @@ data class TvDetails(
     @SerialName("content_ratings") val contentRatings: ContentRatingResults? = null,
 ) {
     val year: String? get() = firstAirDate?.take(4)?.ifBlank { null }
-    fun backdropUrl() = backdropPath?.let { "https://image.tmdb.org/t/p/w1280$it" }
+    fun backdropUrl(size: String = "w1280") = backdropPath?.let { "https://image.tmdb.org/t/p/$size$it" }
     fun posterUrl() = posterPath?.let { "https://image.tmdb.org/t/p/w342$it" }
 }
 

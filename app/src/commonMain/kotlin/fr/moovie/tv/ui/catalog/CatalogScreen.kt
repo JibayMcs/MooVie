@@ -540,7 +540,7 @@ private fun ResultsGrid(
 
     // Résumé des téléchargements par titre, calculé une fois pour toute la
     // grille : chaque affiche n'a qu'à s'y indexer.
-    val downloadsByTitle by remember { DownloadRepository().downloads }
+    val downloadsByTitle by remember { DownloadRepository.partages }
         .collectAsState(initial = emptyList())
         .let { state -> remember(state.value) { mutableStateOf(state.value.byTitle()) } }
 

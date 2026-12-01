@@ -28,7 +28,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.composed
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.runtime.State
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
@@ -67,15 +70,21 @@ private val SKELETON_HIGHLIGHT = Color(0xFF2E2E2E)
 private const val SWEEP_MS = 1_400
 
 /**
- * Fond animé d'une forme en attente : un reflet qui balaie la surface de gauche
- * à droite, en boucle.
+ * Progression (0..1) du balayage, **une seule pour toute l'application**.
  *
- * `composed` plutôt qu'un simple `Modifier.background` : l'animation a besoin
- * d'un état mémorisé, donc d'un contexte de composition.
+ * Avant : une transition infinie par image en attente, chacune lue en
+ * composition. Sur une grille de vingt affiches qui chargent, c'était vingt
+ * horloges et vingt recompositions par image. Désormais une horloge, fournie à
+ * la racine ([ProvideShimmerProgress]), lue **au dessin** seulement : rien ne
+ * se recompose, les formes se redessinent.
  */
-fun Modifier.moovieShimmer(): Modifier = composed {
+val LocalShimmerProgress = staticCompositionLocalOf<State<Float>?> { null }
+
+/** Crée l'horloge unique du balayage. À appeler une fois, à la racine. */
+@Composable
+fun rememberShimmerProgress(): State<Float> {
     val transition = rememberInfiniteTransition(label = "skeleton")
-    val progress by transition.animateFloat(
+    return transition.animateFloat(
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
@@ -84,17 +93,36 @@ fun Modifier.moovieShimmer(): Modifier = composed {
         ),
         label = "sweep",
     )
-    // Le dégradé est plus large que la forme et se déplace de part et d'autre :
-    // le reflet entre et sort du cadre au lieu d'apparaître au milieu.
-    val span = 600f
-    val start = -span + progress * (span * 3f)
-    background(
-        Brush.linearGradient(
+}
+
+/** Largeur du reflet, en pixels : le dégradé est plus large que la forme. */
+private const val SHIMMER_SPAN = 600f
+
+/**
+ * Fond animé d'une forme en attente : un reflet qui balaie la surface de gauche
+ * à droite, en boucle.
+ *
+ * Le pinceau est bâti une fois par forme ; c'est le canevas qu'on décale à
+ * chaque image, au lieu de réallouer un dégradé. Sans [LocalShimmerProgress]
+ * fourni, la forme reste fixe plutôt que d'ouvrir sa propre horloge.
+ */
+@Composable
+fun Modifier.moovieShimmer(): Modifier {
+    val progress = LocalShimmerProgress.current
+    return drawWithCache {
+        val brush = Brush.linearGradient(
             colors = listOf(SKELETON_BASE, SKELETON_HIGHLIGHT, SKELETON_BASE),
-            start = Offset(start, 0f),
-            end = Offset(start + span, 0f),
-        ),
-    )
+            start = Offset.Zero,
+            end = Offset(SHIMMER_SPAN, 0f),
+        )
+        onDrawBehind {
+            // Le reflet entre et sort du cadre au lieu d'apparaître au milieu.
+            val start = -SHIMMER_SPAN + (progress?.value ?: 0f) * (SHIMMER_SPAN * 3f)
+            translate(left = start) {
+                drawRect(brush = brush, topLeft = Offset(-start, 0f), size = size)
+            }
+        }
+    }
 }
 
 /**
@@ -123,6 +151,11 @@ fun MoovieAsyncImage(
      * comportement, l'icône discrète.
      */
     fallback: Any? = null,
+    /**
+     * Fond posé **seulement** quand l'image est absente. Le poser dessous en
+     * permanence, c'est peindre une surface qu'une image opaque recouvre.
+     */
+    fond: Color = Color.Unspecified,
 ) {
     // `remember(model)` et non `remember` : une carte recyclée par une liste
     // paresseuse change de modèle sans être recomposée depuis zéro, et resterait
@@ -144,6 +177,9 @@ fun MoovieAsyncImage(
             ImageState.ABSENT -> if (fallback != null) {
                 UnavailableArt(fallback, modifier = Modifier.matchParentSize())
             } else {
+                if (fond != Color.Unspecified) {
+                    Box(modifier = Modifier.matchParentSize().background(fond))
+                }
                 Icon(
                     imageVector = Icons.Default.ImageNotSupported,
                     contentDescription = null,

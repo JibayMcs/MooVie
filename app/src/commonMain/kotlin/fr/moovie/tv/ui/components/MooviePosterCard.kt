@@ -1,10 +1,6 @@
 package fr.moovie.tv.ui.components
 
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -27,6 +23,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -105,8 +102,8 @@ fun MooviePosterCard(
                     contentScale = ContentScale.Crop,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .aspectRatio(2f / 3f)
-                        .background(MOOVIE_SURFACE_HIGH),
+                        .aspectRatio(2f / 3f),
+                    fond = MOOVIE_SURFACE_HIGH,
                 )
                 // **Deux états, deux coins.** Un titre peut être à la fois vu
                 // et mis de côté, et c'est même le cas le plus courant sur une
@@ -127,17 +124,18 @@ fun MooviePosterCard(
                 style = MaterialTheme.typography.bodySmall,
                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
             )
-            // Révélé au focus. `expandVertically` et non un simple fondu : la
-            // carte doit **grandir**, sinon les deux lignes se superposeraient
-            // au titre ou déborderaient hors du cadre.
-            AnimatedVisibility(
-                visible = (metaToujours || LocalMoovieCardActive.current) &&
-                    (note > 0 || annee != null),
-                enter = fadeIn() + expandVertically(),
-                exit = fadeOut() + shrinkVertically(),
-            ) {
+            // Révélé au focus, **sans changer la hauteur de la carte** : la
+            // ligne est mesurée en permanence (invisible au repos) et seule son
+            // opacité s'anime, lue dans le bloc de couche. Une carte qui grandit
+            // remesurait la rangée, la liste parente et les grilles, 300 ms
+            // durant, sur un GPU qui n'a pas de quoi.
+            if (note > 0 || annee != null) {
+                val actif = metaToujours || LocalMoovieCardActive.current
+                val opacite = animateFloatAsState(if (actif) 1f else 0f, label = "metaAlpha")
                 Row(
-                    modifier = Modifier.padding(start = 8.dp, end = 8.dp, bottom = 8.dp),
+                    modifier = Modifier
+                        .padding(start = 8.dp, end = 8.dp, bottom = 8.dp)
+                        .graphicsLayer { alpha = opacite.value },
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {

@@ -30,6 +30,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -111,7 +112,7 @@ class HomeViewModel : ViewModel() {
         // `collectLatest` : un épinglage pendant le chargement annule le lot en
         // cours plutôt que de le laisser écraser le suivant.
         viewModelScope.launch {
-            combine(settings.tmdbApiKey, layoutRepo.layout, ::Pair)
+            combine(settings.tmdbApiKey.distinctUntilChanged(), layoutRepo.layout.distinctUntilChanged(), ::Pair)
                 .collectLatest { (apiKey, layout) ->
                     if (apiKey.isBlank()) {
                         _state.value = HomeState.NeedsApiKey(getString(Res.string.home_needs_key))
@@ -166,7 +167,9 @@ class HomeViewModel : ViewModel() {
      * effacer les tendances.
      */
     private suspend fun loadSlots(apiKey: String, layout: List<HomeLayoutEntry>) {
-        _state.value = HomeState.Loading
+        // Déjà affiché : on rafraîchit en place, sans repasser par l'écran de
+        // chargement (qui ferait clignoter tout l'accueil).
+        if (_state.value !is HomeState.Ready) _state.value = HomeState.Loading
         val repo = TmdbRepository(currentTmdbLanguage())
         var failure: Throwable? = null
 
