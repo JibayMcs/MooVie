@@ -70,12 +70,19 @@ class FstreamProvider(private val http: HttpGateway) : SourceProvider {
         val results = search(title)
         if (results.isEmpty()) return null
         val target = normalizeTitle(title)
-        // 1) titres dont le nom de base correspond exactement ; sinon repli sur tout.
+        // 1) titres dont le nom de base correspond exactement. Sans titre exact,
+        //    seul un résultat de la bonne année reste admissible (un film au titre
+        //    traduit autrement) ; une série n'en a pas, et repartir sur « tout »
+        //    servait une AUTRE série : chercher « Pretty Little Liars » ne rend
+        //    que « The Perfectionists - Saison 1 », et son épisode 5 était joué à
+        //    la place de celui de 2010 (relevé du 01/12/2026).
         val titled = results.filter { baseTitle(it.title) == target }
-        val pool = titled.ifEmpty { results }
-        // 2) filtre saison (séries).
-        val bySeason = if (season != null) pool.filter { it.season == null || it.season == season } else pool
-        val pool2 = bySeason.ifEmpty { pool }
+        val pool = titled.ifEmpty { year?.let { y -> results.filter { it.year == y } }.orEmpty() }
+        if (pool.isEmpty()) return null
+        // 2) filtre saison (séries), sans repli : la page d'une autre saison ne
+        //    contient jamais l'épisode demandé, seulement un épisode homonyme.
+        val pool2 = if (season != null) pool.filter { it.season == null || it.season == season } else pool
+        if (pool2.isEmpty()) return null
         // 3) préférence à l'année, sinon premier.
         return year?.let { y -> pool2.firstOrNull { it.year == y } } ?: pool2.first()
     }

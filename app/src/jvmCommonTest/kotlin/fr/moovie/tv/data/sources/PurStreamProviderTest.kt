@@ -140,6 +140,17 @@ class PurStreamProviderTest {
         assertTrue(!PurStreamProvider.confirms(tvMaster, MediaRef.Movie(1396, "x")))
     }
 
+    /** Format relevé le 01/12/2026 sur Pretty Little Liars (tmdb 31917). */
+    @Test
+    fun `le chemin tv id S E est reconnu et l'episode verifie`() {
+        val master = "https://free.finepulfe.xyz/tv/31917/S07/E05/master.m3u8"
+        assertTrue(PurStreamProvider.confirms(master, MediaRef.Episode(31917, "Pretty Little Liars", null, 7, 5)))
+        assertTrue(!PurStreamProvider.confirms(master, MediaRef.Episode(31917, "Pretty Little Liars", null, 7, 4)))
+        assertTrue(!PurStreamProvider.confirms(master, MediaRef.Episode(31917, "Pretty Little Liars", null, 6, 5)))
+        assertTrue(!PurStreamProvider.confirms(master, MediaRef.Episode(3191, "x", null, 7, 5)))
+        assertTrue(!PurStreamProvider.confirms(master, MediaRef.Movie(31917, "x")))
+    }
+
     @Test
     fun `seule la piste reellement presente est emise et aucun VOSTFR deduit`() = runTest {
         val gw = Fake(
@@ -275,5 +286,14 @@ class PurStreamProviderTest {
     fun `le registre route le lien vers l'extracteur PurStream`() {
         val e = ExtractorRegistry.extractorFor("$movieMaster#audio=fr")
         assertEquals("purstream", e?.hoster)
+    }
+
+    @Test
+    fun `un master sans S E reste accepte pour un episode, un master S E d un autre episode est refuse`() {
+        val ancien = "https://free.finepulfe.xyz/tv/1396-yh3cz/master.m3u8"
+        assertTrue(PurStreamProvider.confirms(ancien, MediaRef.Episode(1396, "Breaking Bad", null, 1, 1)))
+        val nouveau = "https://free.finepulfe.xyz/tv/31917/S07/E05/master.m3u8"
+        assertTrue(PurStreamProvider.confirms(nouveau, MediaRef.Episode(31917, "x", null, 7, 5)))
+        assertTrue(!PurStreamProvider.confirms(nouveau, MediaRef.Episode(31917, "x", null, 7, 4)))
     }
 }

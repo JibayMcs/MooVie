@@ -129,12 +129,31 @@ class PurStreamProvider(
 
         /**
          * Vrai si le master appartient au titre TMDB demandé : `/movies/603-`
-         * ou `/tv/1396-`. Le tiret final évite que 60 valide `/movies/603-`.
+         * ou `/tv/1396-`, et depuis 11/2026 `/tv/31917/S07/E05/master.m3u8`.
+         * Le séparateur qui suit l'id (tiret ou barre) évite que 60 valide
+         * `/movies/603-`. Quand le chemin porte la saison et l'épisode, ils
+         * doivent être ceux demandés : un épisode voisin n'est pas une source.
+         *
+         * **Un master sans S/E est accepté** pour un épisode (ancien format
+         * `/tv/1396-…/master.m3u8`) : la route interrogée est déjà propre à
+         * l'épisode (`/stream/{id}/episode?season=S&episode=E`), et le rejeter
+         * priverait de PurStream tous les titres encore servis à l'ancien
+         * format. Le contrôle S/E ne vaut que lorsque le chemin les porte.
+         *
+         * Sans la seconde forme, la série de 2010 n'avait plus aucune source
+         * PurStream (relevé sur Pretty Little Liars S7E5, 01/12/2026).
          */
         fun confirms(masterUrl: String, media: MediaRef): Boolean {
             val dir = if (media is MediaRef.Movie) "movies" else "tv"
-            return masterUrl.contains("/$dir/${media.tmdbId}-")
+            val id = media.tmdbId
+            if (!masterUrl.contains("/$dir/$id-") && !masterUrl.contains("/$dir/$id/")) return false
+            if (media !is MediaRef.Episode) return true
+            val m = SEASON_EPISODE_PATH.find(masterUrl) ?: return true
+            return m.groupValues[1].toInt() == media.season && m.groupValues[2].toInt() == media.episode
         }
+
+        /** `/S07/E05/` dans un chemin de master. */
+        private val SEASON_EPISODE_PATH = Regex("""/S(\d{1,3})/E(\d{1,4})/""", RegexOption.IGNORE_CASE)
 
         /** Ids des résultats du bon type, dans l'ordre. Tolère l'imbrication. */
         internal fun candidatesOf(root: JsonElement, type: String): List<Long> {

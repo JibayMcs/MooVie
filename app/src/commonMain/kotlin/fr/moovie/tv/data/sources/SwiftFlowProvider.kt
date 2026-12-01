@@ -284,7 +284,7 @@ class SwiftFlowProvider(private val http: HttpGateway) : SourceProvider {
          * première fiche de chaque lancement, avant que la cascade n'affiche
          * quoi que ce soit.
          */
-        private val BASES_CONNUES = listOf(API_BASE, "https://swiftflow.lol")
+        internal val BASES_CONNUES = listOf(API_BASE, "https://swiftflow.lol")
 
         /**
          * Délai avant de lancer le candidat suivant sans attendre que le
