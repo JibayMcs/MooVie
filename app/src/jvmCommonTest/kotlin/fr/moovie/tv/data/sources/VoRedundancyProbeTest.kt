@@ -24,12 +24,14 @@ class VoRedundancyProbeTest {
     private data class Cible(val libelle: String, val media: MediaRef)
 
     private val panier = listOf(
-        Cible("Fight Club (1999)", MediaRef.Movie(550, "Fight Club", "1999")),
-        Cible("Inception (2010)", MediaRef.Movie(27205, "Inception", "2010")),
-        Cible("Dune (2021)", MediaRef.Movie(438631, "Dune", "2021")),
-        Cible("Oppenheimer (2023)", MediaRef.Movie(872585, "Oppenheimer", "2023")),
-        Cible("Breaking Bad S1E1", MediaRef.Episode(1396, "Breaking Bad", "2008", 1, 1)),
-        Cible("Severance S1E1", MediaRef.Episode(95396, "Severance", "2022", 1, 1)),
+        // Langue originale TMDB : sans elle, vixsrc ne peut pas émettre de VO et
+        // la redondance VO paraissait fragile alors qu'il en sert.
+        Cible("Fight Club (1999)", MediaRef.Movie(550, "Fight Club", "1999", originalLanguage = "en")),
+        Cible("Inception (2010)", MediaRef.Movie(27205, "Inception", "2010", originalLanguage = "en")),
+        Cible("Dune (2021)", MediaRef.Movie(438631, "Dune", "2021", originalLanguage = "en")),
+        Cible("Oppenheimer (2023)", MediaRef.Movie(872585, "Oppenheimer", "2023", originalLanguage = "en")),
+        Cible("Breaking Bad S1E1", MediaRef.Episode(1396, "Breaking Bad", "2008", 1, 1, originalLanguage = "en")),
+        Cible("Severance S1E1", MediaRef.Episode(95396, "Severance", "2022", 1, 1, originalLanguage = "en")),
     )
 
     @Test

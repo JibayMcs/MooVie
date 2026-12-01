@@ -40,11 +40,19 @@ import kotlin.test.Test
 class ProviderHealthProbeTest {
 
     private val panier = listOf(
-        MediaRef.Movie(550, "Fight Club", "1999"),
-        MediaRef.Movie(77338, "Intouchables", "2011"),
-        MediaRef.Movie(603, "Matrix", "1999"),
-        MediaRef.Episode(1416, "Grey's Anatomy", null, 1, 1),
-        MediaRef.Episode(5920, "Mentalist", null, 1, 1),
+        // La langue originale TMDB est obligatoire pour la VO : sans elle,
+        // vixsrc (qui n'émet de VO que si elle est connue) paraissait muet
+        // alors qu'il sert de la VO. Codes ISO 639-1 tels que TMDB les donne.
+        MediaRef.Movie(550, "Fight Club", "1999", originalLanguage = "en"),
+        MediaRef.Movie(77338, "Intouchables", "2011", originalLanguage = "fr"),
+        MediaRef.Movie(603, "Matrix", "1999", originalLanguage = "en"),
+        MediaRef.Episode(1416, "Grey's Anatomy", null, 1, 1, originalLanguage = "en"),
+        MediaRef.Episode(5920, "Mentalist", null, 1, 1, originalLanguage = "en"),
+        // Animés : anime-sama ne sert que ça, et sans ces titres il paraissait
+        // muet alors qu'il répond. Ids TMDB des séries, saison 1 épisode 1.
+        MediaRef.Episode(37854, "One Piece", null, 1, 1, originalLanguage = "ja"),
+        MediaRef.Episode(46260, "Naruto", null, 1, 1, originalLanguage = "ja"),
+        MediaRef.Episode(85937, "Demon Slayer", null, 1, 1, originalLanguage = "ja"),
     )
 
     @Test

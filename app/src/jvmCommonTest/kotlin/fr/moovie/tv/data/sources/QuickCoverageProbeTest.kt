@@ -47,21 +47,22 @@ class QuickCoverageProbeTest {
 
     private val panier = listOf(
         // Films : trois classiques doublés depuis toujours.
-        Titre("film", "Fight Club", MediaRef.Movie(550, "Fight Club", "1999")),
-        Titre("film", "Intouchables", MediaRef.Movie(77338, "Intouchables", "2011")),
-        Titre("film", "Matrix", MediaRef.Movie(603, "Matrix", "1999")),
+        // La langue originale TMDB sert à la VO (vixsrc n'en émet qu'à cette condition).
+        Titre("film", "Fight Club", MediaRef.Movie(550, "Fight Club", "1999", originalLanguage = "en")),
+        Titre("film", "Intouchables", MediaRef.Movie(77338, "Intouchables", "2011", originalLanguage = "fr")),
+        Titre("film", "Matrix", MediaRef.Movie(603, "Matrix", "1999", originalLanguage = "en")),
         // Séries : des feuilletons au long cours, dont le S1E1 existe partout.
-        Titre("série", "Grey's Anatomy", MediaRef.Episode(1416, "Grey's Anatomy", null, 1, 1)),
-        Titre("série", "Mentalist", MediaRef.Episode(5920, "Mentalist", null, 1, 1)),
+        Titre("série", "Grey's Anatomy", MediaRef.Episode(1416, "Grey's Anatomy", null, 1, 1, originalLanguage = "en")),
+        Titre("série", "Mentalist", MediaRef.Episode(5920, "Mentalist", null, 1, 1, originalLanguage = "en")),
         Titre(
             "série",
             "New York Unité Spéciale",
-            MediaRef.Episode(2734, "New York Unité Spéciale", null, 1, 1),
+            MediaRef.Episode(2734, "New York Unité Spéciale", null, 1, 1, originalLanguage = "en"),
         ),
         // Animés : les trois piliers du catalogue francophone.
-        Titre("animé", "One Piece", MediaRef.Episode(37854, "One Piece", null, 1, 1)),
-        Titre("animé", "Naruto", MediaRef.Episode(46260, "Naruto", null, 1, 1)),
-        Titre("animé", "Demon Slayer", MediaRef.Episode(85937, "Demon Slayer", null, 1, 1)),
+        Titre("animé", "One Piece", MediaRef.Episode(37854, "One Piece", null, 1, 1, originalLanguage = "ja")),
+        Titre("animé", "Naruto", MediaRef.Episode(46260, "Naruto", null, 1, 1, originalLanguage = "ja")),
+        Titre("animé", "Demon Slayer", MediaRef.Episode(85937, "Demon Slayer", null, 1, 1, originalLanguage = "ja")),
     )
 
     @Test

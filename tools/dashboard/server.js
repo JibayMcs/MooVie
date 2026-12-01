@@ -1,46 +1,44 @@
 #!/usr/bin/env node
 /**
- * Tableau de bord des sources — surveille ce qui tombe, et le dit.
+ * Tableau de bord des sources : surveille ce qui tombe, et le dit.
  *
  * ## Ce qu'il fait, et ce qu'il ne fait surtout pas
  *
- * Il ne sait **rien** des sources. Il ne parse aucun site, ne connaît aucun
- * hébergeur, n'a aucune règle d'extraction. Il lance les sondes du projet — du
- * vrai code de l'application — et lit le JSON qu'elles déposent.
+ * Il ne sait rien des sources. Il ne parse aucun site, ne connaît aucun
+ * hébergeur, n'a aucune règle d'extraction. Il lance les sondes du projet (du
+ * vrai code de l'application) et lit le JSON qu'elles déposent.
  *
- * C'est la seule architecture qui ait un sens : réécrire les scrapers en Node
- * reviendrait à surveiller un second logiciel, qui divergerait du premier dès la
- * première rotation de domaine, et rassurerait pendant que l'application est en
- * panne.
+ * Réécrire les scrapers en Node reviendrait à surveiller un second logiciel, qui
+ * divergerait du premier dès la première rotation de domaine, et rassurerait
+ * pendant que l'application est en panne.
  *
  * ## Pourquoi il tourne chez vous et pas en CI
  *
  * `tools/check-sources.sh` le dit déjà : l'IP d'un runner GitHub n'est pas votre
- * salon. Plusieurs hébergeurs bloquent les plages de datacenter — vidzy répond
- * 403 à tout ce qui ne lui plaît pas, wiflix rend « Bot shield active » — et un
- * relevé pris là-bas déclarerait morte la moitié du catalogue en marchant très
- * bien chez vous. Un moniteur qui crie au loup ne se lit plus au bout d'une
- * semaine.
+ * salon. Plusieurs hébergeurs bloquent les plages de datacenter, et un relevé
+ * pris là-bas déclarerait morte la moitié du catalogue en marchant très bien
+ * chez vous.
  *
  * ## Ce qui déclenche une alerte
  *
- * **La bascule, jamais l'état.** « vidzy est mort » n'est pas une nouvelle si
- * c'était déjà vrai hier ; « vidzy est tombé cette nuit » en est une. Le premier
- * relevé n'alerte donc sur rien : sans point de comparaison, il ne peut établir
- * aucune bascule, et alerter sur l'état enverrait dix-huit notifications d'un
- * coup pour des hébergeurs morts depuis des mois.
- *
- * Les retours en vie sont signalés aussi : c'est ce qui dit de retirer un nom de
- * `UNSUPPORTED_HOSTERS`.
+ * La bascule, jamais l'état. La logique de comparaison et de diagnostic est dans
+ * `diagnose.js`, sans effet de bord, et testée hors réseau :
+ * `node --test tools/dashboard/`.
  *
  *   node tools/dashboard/server.js
+ *
+ * Variables d'environnement (prioritaires sur config.json) :
+ *   MOOVIE_SOURCES_PORT=7788           port d'écoute
+ *   MOOVIE_SOURCES_RUN_ON_START=0      ne pas relever au démarrage
  */
 
 const http = require('node:http');
+const https = require('node:https');
 const { spawn } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
+const diagnostic = require('./diagnose.js');
 
 const ICI = __dirname;
 const RACINE = path.resolve(ICI, '..', '..');
@@ -56,16 +54,23 @@ function lisConfig() {
     webhookUrl: '',
     gradle: './gradlew',
   };
+  let cfg = defauts;
   for (const nom of ['config.json', 'config.example.json']) {
     const f = path.join(ICI, nom);
     if (!fs.existsSync(f)) continue;
     try {
-      return { ...defauts, ...JSON.parse(fs.readFileSync(f, 'utf8')) };
+      cfg = { ...defauts, ...JSON.parse(fs.readFileSync(f, 'utf8')) };
+      break;
     } catch (e) {
       console.error(`[config] ${nom} illisible : ${e.message}`);
     }
   }
-  return defauts;
+  const env = process.env;
+  if (env.MOOVIE_SOURCES_PORT) cfg.port = Number(env.MOOVIE_SOURCES_PORT);
+  if (env.MOOVIE_SOURCES_RUN_ON_START !== undefined) {
+    cfg.runOnStart = env.MOOVIE_SOURCES_RUN_ON_START === '1';
+  }
+  return cfg;
 }
 
 // ── Le relevé ───────────────────────────────────────────────────────────────
@@ -73,12 +78,12 @@ function lisConfig() {
 let enCours = false;
 
 /**
- * Lance les deux sondes et rend un instantané.
+ * Lance les sondes et rend un instantané.
  *
  * Le dossier de rapport est temporaire et neuf à chaque fois : un relevé qui
  * échouerait à mi-parcours laisserait sinon le fichier du relevé précédent, et
- * on conclurait « rien n'a changé » sur des données périmées — le pire des
- * résultats, puisqu'il est rassurant.
+ * on conclurait « rien n'a changé » sur des données périmées, le pire résultat
+ * puisqu'il est rassurant.
  */
 function releve() {
   return new Promise((resolve) => {
@@ -91,11 +96,14 @@ function releve() {
       '--tests', '*HosterHealthProbeTest',
       '--tests', '*ProviderHealthProbeTest',
       '--tests', '*QuickCoverageProbeTest',
+      '--tests', '*DomainHealthProbeTest',
+      '--tests', '*RedundancyReportProbeTest',
+      '--tests', '*HosterUrlsProbeTest',
       '-Dmoovie.probe=1',
       `-Dmoovie.report=${sortie}`,
       '--rerun-tasks',
     ];
-    console.log(`[relevé] ${new Date().toISOString()} — démarrage…`);
+    console.log(`[relevé] ${new Date().toISOString()} : démarrage…`);
 
     const p = spawn(config.gradle, args, { cwd: RACINE });
     let journal = '';
@@ -113,12 +121,15 @@ function releve() {
       const hosters = litJson(path.join(sortie, 'hosters.json'));
       const providers = litJson(path.join(sortie, 'providers.json'));
       const coverage = litJson(path.join(sortie, 'coverage.json'));
+      const domains = litJson(path.join(sortie, 'domains.json'));
+      const redundancy = diagnostic.redondanceDe(litJson(path.join(sortie, 'redundancy.json')));
+      const hostercoverage = diagnostic.couvertureHebergeursDe(litJson(path.join(sortie, 'hostercoverage.json')));
       fs.rmSync(sortie, { recursive: true, force: true });
 
       if (!hosters && !providers) {
-        // Gradle a pu « réussir » sans que les sondes écrivent : sans rapport,
-        // il n'y a pas de relevé, et surtout pas un relevé vide — qu'on
-        // interpréterait comme « tout est mort ».
+        // Gradle a pu « réussir » sans que les sondes écrivent : sans rapport il
+        // n'y a pas de relevé, et surtout pas un relevé vide, qu'on lirait comme
+        // « tout est mort ».
         const queue = journal.split('\n').slice(-15).join('\n');
         console.error(`[relevé] aucun rapport produit.\n${queue}`);
         return resolve({ error: 'aucun rapport produit' });
@@ -130,18 +141,36 @@ function releve() {
         providers: providers?.providers ?? [],
         coverage: coverage ? { covered: coverage.covered, total: coverage.total } : null,
       };
-      const precedent = dernierInstantane();
+      // Un relevé sans sonde de domaines n'a pas de clé `domains` : il ressemble
+      // à un ancien relevé, et la comparaison des domaines est simplement sautée.
+      if (domains) instantane.domains = domains.domains ?? [];
+      else console.log('[relevé] pas de domaines.json : relevé sans domaines.');
+      // Même règle pour les deux mesures plus récentes : absentes, elles n'ont
+      // pas de clé, et leur comparaison est sautée sans effacer la référence.
+      if (redundancy) instantane.redundancy = redundancy;
+      else console.log('[relevé] pas de redundancy.json : relevé sans redondance.');
+      if (hostercoverage) instantane.hostercoverage = hostercoverage;
+      else console.log('[relevé] pas de hostercoverage.json : relevé sans couverture des hébergeurs.');
+
+      const historique = litHistorique();
+      const hist = [...historique, instantane];
+      const avant = diagnostic.reference(hist, hist.length - 1);
+      for (const genre of diagnostic.genresSuspendus(avant, instantane)) {
+        console.log(`[relevé] la forme du relevé « ${genre} » a changé : comparaison suspendue pour ce passage`);
+      }
+      const evts = diagnostic.evenementsDe(hist, hist.length - 1, listeFichiersKt());
       ajoute(instantane);
 
-      const bascules = compare(precedent, instantane);
-      if (precedent && bascules.length) previens(bascules, instantane);
-      else if (!precedent) console.log('[relevé] premier relevé : référence posée, aucune alerte.');
+      if (!avant) console.log('[relevé] premier relevé : référence posée, aucune alerte.');
+      else if (evts.length) previens(diagnostic.composeAlerte(evts, instantane));
 
+      const bascules = evts.filter((e) => e.type === 'bascule').length;
       console.log(
-        `[relevé] terminé — ${instantane.hosters.filter((h) => h.alive).length}/` +
-        `${instantane.hosters.length} hébergeurs vivants, ${bascules.length} bascule(s)`,
+        `[relevé] terminé : ${instantane.hosters.filter((h) => h.alive).length}/` +
+        `${instantane.hosters.length} hébergeurs vivants, ${bascules} bascule(s), ` +
+        `${evts.length - bascules} redirection(s) à ajouter`,
       );
-      resolve({ snapshot: instantane, changes: bascules });
+      resolve({ snapshot: instantane, events: evts });
     });
   });
 }
@@ -152,6 +181,29 @@ function litJson(f) {
   } catch {
     return null;
   }
+}
+
+/** Les fichiers `.kt` de `app/src`, relatifs à la racine, pour nommer les fichiers à corriger. */
+function listeFichiersKt() {
+  const sortie = [];
+  const marche = (dossier) => {
+    let entrees;
+    try {
+      entrees = fs.readdirSync(dossier, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const e of entrees) {
+      const p = path.join(dossier, e.name);
+      if (e.isDirectory()) {
+        if (e.name !== 'build') marche(p);
+      } else if (e.name.endsWith('.kt')) {
+        sortie.push(path.relative(RACINE, p).split(path.sep).join('/'));
+      }
+    }
+  };
+  marche(path.join(RACINE, 'app', 'src'));
+  return sortie;
 }
 
 // ── L'historique ────────────────────────────────────────────────────────────
@@ -170,98 +222,17 @@ function litHistorique() {
     .filter(Boolean);
 }
 
-function dernierInstantane() {
-  const h = litHistorique();
-  return h.length ? h[h.length - 1] : null;
-}
-
-/**
- * La forme d'un relevé, déduite des champs qu'il porte.
- *
- * Sert à reconnaître qu'on a changé de **mesure** entre deux passages. Rien
- * n'est persisté : la signature se recalcule depuis les données, ce qui la rend
- * valable aussi sur les relevés écrits avant qu'elle existe.
- *
- * `null` sur une liste vide — il n'y a alors rien à comparer de toute façon, et
- * la traiter comme une forme à part suspendrait des comparaisons parfaitement
- * valides sur l'autre moitié du relevé.
- */
-function signatureDe(liste) {
-  return liste?.length ? Object.keys(liste[0]).sort().join(',') : null;
-}
-
-/**
- * Les bascules entre deux relevés.
- *
- * Un nom **absent** d'un des deux relevés n'est pas une bascule : les
- * catalogues ne rendent pas exactement les mêmes hébergeurs à chaque passage, et
- * traiter une absence comme une mort ferait alerter au gré des humeurs des
- * catalogues. Même leçon que les pierres tombales de la synchronisation : une
- * absence n'est pas une décision.
- *
- * ## Un changement de mesure n'est pas un changement du monde
- *
- * Le 24/08/2026, le relevé des catalogues est passé d'une sonde qui ne comptait
- * que la VF à une sonde sans filtre de langue. `vidapi` ne sert que de la
- * version originale : il lisait zéro depuis toujours, et il a suffi de changer
- * l'instrument pour qu'il paraisse **ressusciter**. Une notification est partie,
- * pour un événement qui n'a jamais eu lieu.
- *
- * On compare donc la forme des deux relevés, par nature — hébergeurs et
- * catalogues séparément, l'un pouvant changer sans l'autre — et on suspend la
- * comparaison quand elle diffère. Perdre une bascule réelle ce jour-là est sans
- * gravité : le passage suivant la verra. Crier au loup, non : un moniteur qui
- * annonce de faux événements cesse d'être lu, et ne sert alors plus à rien.
- */
-function compare(avant, apres) {
-  if (!avant) return [];
-  const bascules = [];
-  for (const genre of ['hosters', 'providers']) {
-    const forme = signatureDe(avant[genre]);
-    const formeApres = signatureDe(apres[genre]);
-    if (forme && formeApres && forme !== formeApres) {
-      console.log(
-        `[relevé] la forme du relevé « ${genre} » a changé — comparaison suspendue ` +
-        'pour ce passage (voir compare)',
-      );
-      continue;
-    }
-    const ancien = new Map((avant[genre] ?? []).map((x) => [x.name, x.alive]));
-    for (const item of apres[genre] ?? []) {
-      if (!ancien.has(item.name)) continue;
-      const etait = ancien.get(item.name);
-      if (etait !== item.alive) {
-        bascules.push({ kind: genre === 'hosters' ? 'hébergeur' : 'catalogue', name: item.name, alive: item.alive });
-      }
-    }
-  }
-  return bascules;
-}
-
 // ── L'alerte ────────────────────────────────────────────────────────────────
 
-function previens(bascules, instantane) {
+function previens(contenu) {
+  if (!contenu) return;
   if (!config.webhookUrl) {
-    console.log('[alerte] aucun webhook configuré — bascules non notifiées');
+    console.log('[alerte] aucun webhook configuré : bascules non notifiées');
     return;
   }
-  const tombes = bascules.filter((b) => !b.alive);
-  const revenus = bascules.filter((b) => b.alive);
-  const lignes = [];
-  if (tombes.length) lignes.push(`🔴 **Tombé** : ${tombes.map((b) => `${b.name} (${b.kind})`).join(', ')}`);
-  if (revenus.length) lignes.push(`🟢 **De retour** : ${revenus.map((b) => `${b.name} (${b.kind})`).join(', ')}`);
-  const vivants = instantane.hosters.filter((h) => h.alive).length;
-  lignes.push(`​\nHébergeurs vivants : **${vivants}/${instantane.hosters.length}**`);
-  if (instantane.coverage) {
-    lignes.push(`Couverture : **${instantane.coverage.covered}/${instantane.coverage.total}** titres`);
-  }
+  const corps = JSON.stringify({ username: 'Moo-vie · sources', content: contenu });
 
-  const corps = JSON.stringify({
-    username: 'Moo-vie · sources',
-    content: lignes.join('\n'),
-  });
-
-  const req = require('node:https').request(
+  const req = https.request(
     config.webhookUrl,
     { method: 'POST', headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(corps) } },
     (res) => {
@@ -284,6 +255,9 @@ const serveur = http.createServer((req, res) => {
 
   if (url.pathname === '/api/history') {
     return json(res, litHistorique());
+  }
+  if (url.pathname === '/api/events') {
+    return json(res, diagnostic.evenements(litHistorique(), listeFichiersKt()));
   }
   if (url.pathname === '/api/run' && req.method === 'POST') {
     releve().then((r) => json(res, r));
@@ -309,15 +283,15 @@ function json(res, data) {
   res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' }).end(JSON.stringify(data));
 }
 
-// Démarré seulement en exécution directe : requis comme module — pour vérifier
-// `compare` sur l'historique réel, par exemple — il ne doit pas ouvrir de port.
+// Démarré seulement en exécution directe : requis comme module, il ne doit pas
+// ouvrir de port.
 if (require.main === module) {
-serveur.listen(config.port, '127.0.0.1', () => {
-  console.log(`Moo-vie · sources — http://127.0.0.1:${config.port}`);
-  console.log(`  relevé toutes les ${config.intervalHours} h · alerte ${config.webhookUrl ? 'activée' : 'désactivée'}`);
-  if (config.runOnStart) releve();
-  setInterval(releve, Math.max(1, config.intervalHours) * 3600 * 1000);
-});
+  serveur.listen(config.port, '127.0.0.1', () => {
+    console.log(`Moo-vie · sources : http://127.0.0.1:${config.port}`);
+    console.log(`  relevé toutes les ${config.intervalHours} h · alerte ${config.webhookUrl ? 'activée' : 'désactivée'}`);
+    if (config.runOnStart) releve();
+    setInterval(releve, Math.max(1, config.intervalHours) * 3600 * 1000);
+  });
 }
 
-module.exports = { compare, signatureDe, litHistorique };
+module.exports = { releve, litHistorique, listeFichiersKt };

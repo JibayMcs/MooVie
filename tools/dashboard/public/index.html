@@ -22,17 +22,18 @@
          padding:12px 16px; min-width:130px; }
   .kpi b { display:block; font-size:22px; font-weight:600; }
   .kpi span { color:#8a8a95; font-size:12px; }
-  table { border-collapse:collapse; width:100%; max-width:760px; }
-  td, th { padding:7px 10px; border-bottom:1px solid #1e1e26; text-align:left; }
+  table { border-collapse:collapse; width:100%; max-width:960px; }
+  td, th { padding:7px 10px; border-bottom:1px solid #1e1e26; text-align:left; vertical-align:top; }
   th { color:#8a8a95; font-weight:600; font-size:12px; text-transform:uppercase;
        letter-spacing:.05em; }
   td.num { text-align:right; color:#9a9aa5; font-variant-numeric:tabular-nums; }
+  td.act { color:#d8c27a; font-size:13px; }
+  td time { color:#8a8a95; white-space:nowrap; font-variant-numeric:tabular-nums; }
   .dot { display:inline-block; width:8px; height:8px; border-radius:50%; margin-right:8px; }
   .up { background:#3fbf6f; } .down { background:#e05252; }
   .dead td:first-child { color:#9a9aa5; }
-  .ev { padding:7px 0; border-bottom:1px solid #1e1e26; }
-  .ev time { color:#8a8a95; margin-right:10px; font-variant-numeric:tabular-nums; }
-  .fell { color:#e05252; } .back { color:#3fbf6f; }
+  .fell { color:#e05252; } .back { color:#3fbf6f; } .redir { color:#d8c27a; }
+  .frag { color:#e05252; font-weight:600; } .one { color:#d8c27a; }
   .empty { color:#8a8a95; font-style:italic; }
 </style>
 </head>
@@ -47,12 +48,27 @@
 
 <div class="kpis" id="kpis"></div>
 
-<h2>Bascules — ce qui a changé</h2>
-<div id="events"><span class="empty">—</span></div>
+<h2>Bascules : ce qui a changé, et quoi faire</h2>
+<table><thead><tr><th>Quand</th><th>Événement</th><th>Action</th></tr></thead>
+<tbody id="events"><tr><td colspan="3" class="empty">-</td></tr></tbody></table>
+
+<h2>Domaines</h2>
+<div id="domainsNote" class="sub"></div>
+<table><thead><tr><th>Catalogue</th><th>Origine</th><th>Statut</th><th>Code</th><th>Redirection</th></tr></thead>
+<tbody id="domains"></tbody></table>
 
 <h2>Hébergeurs</h2>
 <table><thead><tr><th>Hébergeur</th><th>Jouables</th><th>Résolus</th><th>Testés</th></tr></thead>
 <tbody id="hosters"></tbody></table>
+
+<h2>Redondance : catalogues jouables par titre et par langue</h2>
+<div id="redundancyNote" class="sub"></div>
+<table><thead id="redundancyHead"></thead><tbody id="redundancy"></tbody></table>
+
+<h2>Couverture des hébergeurs Movix</h2>
+<div id="coverageNote" class="sub"></div>
+<table><thead><tr><th>Hébergeur</th><th>Liens</th><th>Revendiqués</th><th>Reniflés</th><th>Sans extracteur</th><th>Échecs</th><th>Verdict</th></tr></thead>
+<tbody id="coverage"></tbody></table>
 
 <h2>Catalogues</h2>
 <table><thead><tr><th>Catalogue</th><th>Titres servis</th></tr></thead>
@@ -61,56 +77,37 @@
 <script>
 const $ = (id) => document.getElementById(id);
 const fr = (iso) => new Date(iso).toLocaleString('fr-FR', { dateStyle:'short', timeStyle:'short' });
+const esc = (s) => String(s ?? '').replace(/[&<>"]/g, c => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;' }[c]));
 
-/** La forme d'un relevé, déduite de ses champs. Voir `compare` côté serveur. */
-function signatureDe(liste) {
-  return liste && liste.length ? Object.keys(liste[0]).sort().join(',') : null;
-}
+/** Rang d'un statut de domaine : les pannes d'abord, ce sont elles qui demandent du travail. */
+const RANG_STATUT = { dead: 0, redirect: 1, challenge: 2, ok: 3 };
 
 /**
- * Les bascules, recalculées côté page.
- *
- * Le serveur les calcule aussi, pour alerter — mais il ne garde que les
- * instantanés. Les recalculer ici évite un second format à tenir, et donne
- * l'historique complet plutôt que la dernière notification.
- *
- * Un nom absent d'un des deux relevés est ignoré : les catalogues ne rendent pas
- * toujours les mêmes hébergeurs, et une absence n'est pas une mort.
- *
- * Et un **changement de mesure n'est pas un changement du monde** : quand la
- * forme du relevé change entre deux passages, la comparaison est suspendue. La
- * même règle qu'au serveur, pour la même raison — sans elle, la page afficherait
- * éternellement la fausse résurrection de vidapi du 24/08/2026, celle qui venait
- * du remplacement d'une sonde filtrée VF par une sonde sans filtre.
+ * Les bascules et leur diagnostic viennent du serveur (`/api/events`) : le même
+ * code produit l'alerte Discord et cette page, et ne peut pas diverger.
  */
-function bascules(hist) {
-  const out = [];
-  for (let i = 1; i < hist.length; i++) {
-    for (const genre of ['hosters', 'providers']) {
-      const forme = signatureDe(hist[i-1][genre]);
-      const formeApres = signatureDe(hist[i][genre]);
-      if (forme && formeApres && forme !== formeApres) continue;
-      const avant = new Map((hist[i-1][genre] || []).map(x => [x.name, x.alive]));
-      for (const item of hist[i][genre] || []) {
-        if (!avant.has(item.name)) continue;
-        if (avant.get(item.name) !== item.alive) {
-          out.push({ at: hist[i].at, name: item.name, alive: item.alive,
-                     kind: genre === 'hosters' ? 'hébergeur' : 'catalogue' });
-        }
-      }
-    }
+function ligneEvenement(e) {
+  if (e.type === 'redirection') {
+    return `<tr><td><time>${fr(e.at)}</time></td>` +
+      `<td><span class="redir">🧭 redirection</span> <b>${esc(e.provider)}</b> ${esc(e.origin)}</td>` +
+      `<td class="act">${esc(e.action)}</td></tr>`;
   }
-  return out.reverse();
+  const label = e.kind === 'domaine' ? `${esc(e.provider)} ${esc(e.origin)}` : esc(e.name);
+  const etat = e.alive ? '<span class="back">🟢 de retour</span>' : '<span class="fell">🔴 tombé</span>';
+  return `<tr><td><time>${fr(e.at)}</time></td>` +
+    `<td>${etat} <b>${label}</b> <span class="sub">${esc(e.kind)}</span></td>` +
+    `<td class="act">${esc(e.action)}</td></tr>`;
 }
 
 async function charge() {
-  const [hist, statut] = await Promise.all([
+  const [hist, evts, statut] = await Promise.all([
     fetch('/api/history').then(r => r.json()),
+    fetch('/api/events').then(r => r.json()),
     fetch('/api/status').then(r => r.json()),
   ]);
   $('run').disabled = statut.running;
   $('hint').textContent = statut.running
-    ? 'relevé en cours, comptez 3 à 4 minutes…'
+    ? 'relevé en cours, comptez une dizaine de minutes…'
     : `relevé automatique toutes les ${statut.intervalHours} h · alerte Discord ${statut.alerting ? 'activée' : 'désactivée'}`;
 
   if (!hist.length) {
@@ -121,35 +118,74 @@ async function charge() {
   $('meta').textContent = `Dernier relevé : ${fr(last.at)} · ${hist.length} relevé(s) dans l’historique`;
 
   const vivants = last.hosters.filter(h => h.alive).length;
+  const domaines = Array.isArray(last.domains) ? last.domains : null;
   $('kpis').innerHTML = [
     ['Hébergeurs vivants', `${vivants}/${last.hosters.length}`],
     ['Catalogues actifs', `${last.providers.filter(p => p.alive).length}/${last.providers.length}`],
+    domaines ? ['Domaines vivants', `${domaines.filter(d => d.alive).length}/${domaines.length}`] : null,
     last.coverage ? ['Couverture', `${last.coverage.covered}/${last.coverage.total}`] : null,
+    Array.isArray(last.redundancy)
+      ? ['Langues fragiles', last.redundancy.reduce((n, t) => n + Object.values(t.languages ?? {}).filter(x => x <= 1).length, 0)]
+      : null,
   ].filter(Boolean).map(([l, v]) => `<div class="kpi"><b>${v}</b><span>${l}</span></div>`).join('');
 
-  const ev = bascules(hist);
-  $('events').innerHTML = ev.length
-    ? ev.slice(0, 40).map(e => `<div class="ev"><time>${fr(e.at)}</time>` +
-        `<span class="${e.alive ? 'back' : 'fell'}">${e.alive ? '🟢 de retour' : '🔴 tombé'}</span> ` +
-        `<b>${e.name}</b> <span class="sub">${e.kind}</span></div>`).join('')
-    : '<span class="empty">Aucune bascule depuis le premier relevé.</span>';
+  $('events').innerHTML = evts.length
+    ? evts.slice(0, 40).map(ligneEvenement).join('')
+    : '<tr><td colspan="3" class="empty">Aucune bascule depuis le premier relevé.</td></tr>';
+
+  $('domainsNote').textContent = domaines
+    ? ''
+    : 'Ce relevé ne porte pas de domaines (antérieur à la sonde des domaines, ou sonde en échec).';
+  $('domains').innerHTML = domaines ? [...domaines]
+    .sort((a, b) => (a.alive - b.alive) || ((RANG_STATUT[a.status] ?? 9) - (RANG_STATUT[b.status] ?? 9))
+      || a.provider.localeCompare(b.provider))
+    .map(d => `<tr class="${d.alive ? '' : 'dead'}"><td><span class="dot ${d.alive ? 'up' : 'down'}"></span>${esc(d.provider)}</td>` +
+      `<td>${esc(d.origin)}</td><td>${esc(d.status)}</td><td class="num">${d.code ?? '-'}</td>` +
+      `<td>${d.redirectTo ? esc(d.redirectTo) : ''}</td></tr>`).join('') : '';
 
   // Les morts d'abord : ce sont eux qui demandent du travail.
   const rows = [...last.hosters].sort((a, b) =>
     (a.alive - b.alive) || a.name.localeCompare(b.name));
   $('hosters').innerHTML = rows.map(h =>
-    `<tr class="${h.alive ? '' : 'dead'}"><td><span class="dot ${h.alive ? 'up' : 'down'}"></span>${h.name}</td>` +
+    `<tr class="${h.alive ? '' : 'dead'}"><td><span class="dot ${h.alive ? 'up' : 'down'}"></span>${esc(h.name)}</td>` +
     `<td class="num">${h.playable}</td><td class="num">${h.resolved}</td><td class="num">${h.tested}</td></tr>`).join('');
+
+  // Redondance : une cellule par langue, rouge à 0 catalogue, jaune à 1.
+  const red = Array.isArray(last.redundancy) ? last.redundancy : null;
+  $('redundancyNote').textContent = red ? '' : 'Ce relevé ne porte pas de redondance (antérieur à la sonde, ou sonde en échec).';
+  const langues = red ? [...new Set(red.flatMap(t => Object.keys(t.languages ?? {})))] : [];
+  $('redundancyHead').innerHTML = red ? `<tr><th>Titre</th>${langues.map(l => `<th>${esc(l)}</th>`).join('')}</tr>` : '';
+  $('redundancy').innerHTML = red ? red.map(t =>
+    `<tr><td>${esc(t.title)} <span class="sub">${esc(t.category)}</span></td>` +
+    langues.map(l => {
+      const n = t.languages?.[l];
+      if (typeof n !== 'number') return '<td class="num">-</td>';
+      const noms = (t.catalogues?.[l] ?? []).join(', ');
+      return `<td class="num ${n <= 0 ? 'frag' : n === 1 ? 'one' : ''}">${n}${noms ? ` <span class="sub">${esc(noms)}</span>` : ''}</td>`;
+    }).join('') + '</tr>').join('') : '';
+
+  // Couverture : les hébergeurs que l'on ne lit pas d'abord, ce sont eux qui nous manquent.
+  const cov = Array.isArray(last.hostercoverage) ? last.hostercoverage : null;
+  const lu = h => (h.claimed || 0) + (h.sniffed || 0) > 0;
+  $('coverageNote').textContent = cov
+    ? `${cov.filter(h => !lu(h)).length} hébergeur(s) rendu(s) par Movix que nous ne lisons pas.`
+    : 'Ce relevé ne porte pas de couverture des hébergeurs (antérieur à la sonde, ou sonde en échec).';
+  $('coverage').innerHTML = cov ? [...cov]
+    .sort((a, b) => (lu(a) - lu(b)) || (b.links - a.links) || a.name.localeCompare(b.name))
+    .map(h => `<tr class="${lu(h) ? '' : 'dead'}"><td><span class="dot ${lu(h) ? 'up' : 'down'}"></span>${esc(h.name)}</td>` +
+      `<td class="num">${h.links}</td><td class="num">${h.claimed}</td><td class="num">${h.sniffed}</td>` +
+      `<td class="num">${h.none}</td><td class="num">${h.failed}</td>` +
+      `<td>${lu(h) ? 'lu' : h.failed ? 'extracteur en échec' : 'aucun extracteur'}</td></tr>`).join('') : '';
 
   $('providers').innerHTML = [...last.providers]
     .sort((a, b) => (a.alive - b.alive) || a.name.localeCompare(b.name))
-    .map(p => `<tr class="${p.alive ? '' : 'dead'}"><td><span class="dot ${p.alive ? 'up' : 'down'}"></span>${p.name}</td>` +
+    .map(p => `<tr class="${p.alive ? '' : 'dead'}"><td><span class="dot ${p.alive ? 'up' : 'down'}"></span>${esc(p.name)}</td>` +
       `<td class="num">${p.titles}</td></tr>`).join('');
 }
 
 $('run').onclick = async () => {
   $('run').disabled = true;
-  $('hint').textContent = 'relevé en cours, comptez 3 à 4 minutes…';
+  $('hint').textContent = 'relevé en cours, comptez une dizaine de minutes…';
   await fetch('/api/run', { method: 'POST' });
   charge();
 };

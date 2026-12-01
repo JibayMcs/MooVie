@@ -1,0 +1,16 @@
+# Unité utilisateur (pas de root) pour le tableau de bord des sources.
+# Installation : voir README.md, section « Keeping it running ». Ce fichier
+# n'est pas installé par le dépôt.
+[Unit]
+Description=Moo-vie sources dashboard
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+WorkingDirectory=%h/Programming/Android/Moo-vie
+ExecStart=/usr/bin/env node tools/dashboard/server.js
+Restart=on-failure
+RestartSec=60
+
+[Install]
+WantedBy=default.target
