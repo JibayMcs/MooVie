@@ -46,6 +46,7 @@ object PackedJs {
      * une fois encodée, jamais moins de 32.
      */
     private val B64_LITERAL = Regex("""["']([A-Za-z0-9+/=_-]{32,})["']""")
+    private val BLOC_COMMENTAIRE = Regex("""/\*(?:(?!</?script)[\s\S])*?\*/""", RegexOption.IGNORE_CASE)
     private const val MIN_PAYLOAD = 24
 
     /** Masques plausibles, du plus courant au plus rare (255 observé sur fsvid/vidzy). */
@@ -87,7 +88,7 @@ object PackedJs {
         // script dé-packé répond, il répond le premier, exactement comme avant.
         // Le HTML brut n'est qu'un second essai, soumis aux mêmes garde-fous —
         // `normalize` et [isDecoy] s'appliquent aux deux passes.
-        sequenceOf(unpack(html), html)
+        sequenceOf(unpack(html), sansCommentairesBloc(html))
             .filterNotNull()
             .map { it.replace("""\'""", "'").replace("""\"""", "\"") }
             .firstNotNullOfOrNull { script ->
@@ -95,6 +96,25 @@ object PackedJs {
                     ?: extractRolling(script, embedUrl)
                     ?: extractLegacy(script, embedUrl)
             }
+
+    /**
+     * Retire les blocs de commentaire (entre barre-étoile et étoile-barre) avant
+     * la recherche sur le HTML brut.
+     *
+     * Une page peut laisser un lecteur **désactivé** dans un commentaire : younetu
+     * garde son `olplayer.src({ src: 'https://…m3u8' })` dans un bloc commenté, avec
+     * un jeton daté de 2020 et un hôte qui ne résout plus. Les motifs `src:` la
+     * ramassaient comme la source du film, et l'extracteur rendait une URL morte
+     * (« résolu mais refusé »). Ce qui est commenté n'est pas joué : on le retire.
+     *
+     * Un bloc ne franchit jamais une balise `<script>` ou `</script>` : une barre-étoile
+     * perdue dans du CSS ou une chaîne ne peut pas effacer le script réel qui suit,
+     * même si une étoile-barre traîne plus loin.
+     *
+     * Seuls les blocs sont retirés, pas les commentaires de ligne : une URL
+     * `https://` contient ce motif, et l'ôter casserait les liens eux-mêmes.
+     */
+    internal fun sansCommentairesBloc(html: String): String = BLOC_COMMENTAIRE.replace(html, " ")
 
     /** Décode le format Base64/XOR. */
     private fun extractXor(script: String, embedUrl: String): String? {
@@ -211,7 +231,7 @@ object PackedJs {
      * ce cas improbable que servir un leurre, qui se lit à l'écran comme une
      * source qui marche jusqu'à ce qu'elle s'arrête au bout de vingt secondes.
      */
-    private fun isDecoy(url: String) = url.contains("troll", ignoreCase = true)
+    internal fun isDecoy(url: String) = url.contains("troll", ignoreCase = true)
 
     /** Nettoie une URL candidate ; ne retourne que si elle contient bien `.m3u8`. */
     private fun normalize(candidate: String, embedUrl: String): String? {

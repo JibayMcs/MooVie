@@ -72,7 +72,9 @@ class CoflixProviderTest {
         assertTrue("voe" in hosters, "hébergeurs : $hosters")
         // Ceux que l'app ne sait pas résoudre sont écartés.
         assertTrue(links.all { ExtractorRegistry.canResolve(it.url) })
-        assertTrue(links.none { "emmmmbed" in it.url || "waaw" in it.url || "veev" in it.url })
+        assertTrue(links.none { "emmmmbed" in it.url || "waaw" in it.url })
+        // veev a désormais son extracteur : son lien n'est plus écarté.
+        assertTrue(links.any { "veev.to" in it.url }, "veev absent : ${links.map { it.url }}")
         // Chaque serveur de la fixture est annoncé « French ».
         assertTrue(links.all { it.language == "VF" })
         assertEquals(links.map { it.url }.distinct(), links.map { it.url })

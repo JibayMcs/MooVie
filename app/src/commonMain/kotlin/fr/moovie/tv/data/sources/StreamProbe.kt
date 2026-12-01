@@ -30,14 +30,7 @@ suspend fun isStreamPlayable(
     expectedMinutes: Int? = null,
     http: HttpGateway = ExtractorRegistry.gateway,
 ): Boolean {
-    if (stream.url.isBlank()) return false
-
-    // HEAD d'abord : rien à télécharger si l'hôte le supporte.
-    val reachable = probe(http, stream, head = true)
-    // Certains hôtes répondent 405/501 à HEAD, ou l'ignorent : on retombe sur un
-    // GET borné aux deux premiers octets, assez pour valider l'accès.
-        ?: probe(http, stream, head = false) ?: false
-    if (!reachable) return false
+    if (verifierFlux(stream, http) !is VerdictFlux.Jouable) return false
 
     // Joignable ne veut pas dire « c'est bien le média demandé ». Certaines
     // sources servent un logo animé ou une bande-annonce de quelques secondes à
@@ -202,8 +195,47 @@ private suspend fun mp4StreamHeight(stream: PlayableStream, http: HttpGateway): 
  */
 private const val MAX_MP4_HEADER_BYTES = 524_287
 
-/** Retourne null quand la méthode elle-même est refusée (à réessayer autrement). */
-private suspend fun probe(http: HttpGateway, stream: PlayableStream, head: Boolean): Boolean? {
+/**
+ * Ce que l'hébergeur répond réellement à une lecture du flux rendu.
+ *
+ * La distinction compte : [Injoignable] (aucune réponse du tout, timeout, réseau)
+ * n'est pas [Refuse] (l'hébergeur a répondu et refuse). Les confondre a fait
+ * afficher « résolu mais refusé » pour veev alors que la passerelle n'avait
+ * jamais reçu de réponse du CDN.
+ */
+sealed interface VerdictFlux {
+    /** Le lecteur obtiendra des octets de vidéo. */
+    data object Jouable : VerdictFlux
+
+    /** L'URL est vide : rien à tester. */
+    data object SansUrl : VerdictFlux
+
+    /** Aucune réponse de l'hébergeur, ni au HEAD ni au GET. */
+    data object Injoignable : VerdictFlux
+
+    /** L'hébergeur répond, mais refuse (statut HTTP) ou sert autre chose qu'un flux (type de contenu). */
+    data class Refuse(val statut: Int, val contentType: String?) : VerdictFlux
+}
+
+/**
+ * Teste un flux résolu **comme le lecteur le fait** : mêmes en-têtes que le
+ * [PlayableStream] (Referer, Origin, Accept-Language, User-Agent), suivi des
+ * redirections par la passerelle, puis un GET borné si le HEAD ne suffit pas.
+ */
+suspend fun verifierFlux(
+    stream: PlayableStream,
+    http: HttpGateway = ExtractorRegistry.gateway,
+): VerdictFlux {
+    if (stream.url.isBlank()) return VerdictFlux.SansUrl
+
+    // HEAD d'abord : rien à télécharger si l'hôte le supporte.
+    // Certains hôtes répondent 405/501/403 à HEAD, ou l'ignorent : on retombe sur
+    // un GET borné aux deux premiers octets, assez pour valider l'accès.
+    return probe(http, stream, head = true) ?: probe(http, stream, head = false) ?: VerdictFlux.Injoignable
+}
+
+/** Retourne null quand le HEAD est refusé ou sans réponse : c'est au GET de trancher. */
+private suspend fun probe(http: HttpGateway, stream: PlayableStream, head: Boolean): VerdictFlux? {
     val resp = http.fetch(
         HttpRequest(
             url = stream.url,
@@ -218,25 +250,26 @@ private suspend fun probe(http: HttpGateway, stream: PlayableStream, head: Boole
             // 403 (1.26.0) a rendu ce chemin courant.
             binary = !head,
         ),
-    ) // Échec réseau : sur un HEAD on laisse sa chance au GET, sinon c'est mort.
-        ?: return if (head) null else false
+    ) // Aucune réponse : sur un HEAD on laisse sa chance au GET, sinon c'est injoignable.
+        ?: return if (head) null else VerdictFlux.Injoignable
 
     // 405 / 501 : la méthode est refusée, pas la ressource.
     //
     // 403 aussi. Certains CDN refusent le HEAD mais servent le même GET avec un
     // `Range` (206) : lu comme un verdict, ce 403 écartait la source sans qu'un
     // GET ait jamais été tenté. Une ressource réellement interdite refusera
-    // aussi le GET, qui rendra false : on ne paie donc qu'une requête de plus,
+    // aussi le GET, qui rendra Refuse : on ne paie donc qu'une requête de plus,
     // et seulement sur les 403.
     if (head && (resp.status == 405 || resp.status == 501 || resp.status == 403)) return null
-    if (!resp.isSuccessful) return false
+    val type = resp.header("Content-Type")
+    if (!resp.isSuccessful) return VerdictFlux.Refuse(resp.status, type)
 
     // Un 200 ne suffit pas. Un extracteur peut produire une URL bien formée que
     // l'hébergeur sert en page d'erreur HTML : ExoPlayer la refuse ensuite en
     // UnrecognizedInputFormatException, et l'utilisateur voit « lecture
     // impossible » sur une source annoncée bonne. Constaté sur DoodStream, dont
     // l'URL calculée renvoie du text/html.
-    return isPlayableContentType(resp.header("Content-Type"))
+    return if (isPlayableContentType(type)) VerdictFlux.Jouable else VerdictFlux.Refuse(resp.status, type)
 }
 
 /**

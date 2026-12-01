@@ -55,7 +55,46 @@ class VoeExtractor(private val http: HttpGateway) : SourceExtractor {
             // Relevés côté Movix, sur des redirections 302 observées.
             """ralphysuccessfull|claudiosepulchral|anthonysaline|auraleanline|""" +
             """letsupload|prepareddare|preferciseaccurate|conscientiousedu|""" +
-            """effortlessexperim|timmaybealready""",
+            """effortlessexperim|timmaybealready|""" +
+            // Alias VOE repris de la liste de Movix (extension, 11/2026) : caseyseemavoid
+            // (wiflix) et sandratableother (fstream) n'avaient aucun extracteur ici.
+            """20demidistance9elongations|30sensualizeexpression|""" +
+            """321naturelikefurfuroid|35volitantplimsoles5|449unceremoniousnasoseptal|""" +
+            """745mingiestblissfully|adrianmissionminute|alleneconomicmatter|""" +
+            """antecoxalbobbing1010|apinchcaseation|audaciousdefaulthouse|""" +
+            """availedsmallest|bigclatterhomesguideservice|boonlessbestselling244|""" +
+            """bradleyviewdoctor|brittneystandardwestern|brucevotewithin|""" +
+            """caseyimpactstation|charlestoughrace|christopheruntilpoint|chromotypic|""" +
+            """chuckle-tube|cindyeyefinal|counterclockwisejacky|""" +
+            """crownmakermacaronicism|crystaltreatmenteast|cyamidpulverulence530|""" +
+            """dianaavoidthey|diananatureforeign|donaldlineelse|edwardarriveoften|""" +
+            """ellenpoliticalfollow|erikcoldperson|figeterpiazine|""" +
+            """fittingcentermondaysunday|fraudclatterflyingcar|gamoneinterrupted|""" +
+            """garylargeavailable|generatesnitrosate|goofy-banana|""" +
+            """graceaddresscommunity|greaseball6eventual20|guidon40hyporadius9|""" +
+            """heatherdiscussionwhen|housecardsummerbutton|ianrequireadult|""" +
+            """jamessoundcost|jamiesamewalk|jasminetesttry|jayservicestuff|""" +
+            """jeanprofessorcentral|jennifercertaindevelopment|jennifereconomicgive|""" +
+            """jilliandescribecompany|johnalwayssame|johnbeyondnation|""" +
+            """jonathansociallike|josephseveralconcern|juliewomanwish|""" +
+            """kathleenmemberhistory|kellywhatcould|kennethofficialitem|kinoger|""" +
+            """kristiesoundsimply|lancewhosedifficult|launchreliantcleaverriver|""" +
+            """lauradaydo|lisatrialidea|loriwithinfamily|lukecomparetwo|lukesitturn|""" +
+            """mariatheserepublican|marissasharecareer|matriculant401merited|""" +
+            """maxfinishseveral|metagnathtuggers|michaelapplysome|mikaylaarealike|""" +
+            """nathanfromsubject|nectareousoverelate|nonesnanking|ogladaj|""" +
+            """pamelachangemission|paulkitchendark|realfinanceblogcenter|""" +
+            """rebeccaneverbase|rebeccapracticeloss|reputationsheriffkennethsand|""" +
+            """richardsignfish|roberteachfinal|robertplacespace|sandratableother|""" +
+            """sandrataxeight|scatch176duplicities|sethniceletter|shannonpersonalcost|""" +
+            """simpulumlamerop|smoki|stevenfamilyedge|stevenimaginelittle|""" +
+            """strawberriesporail|telyn610zoanthropy|timberwoodanotia|""" +
+            """toddpartneranimal|toxitabellaeatrebates306|tracylocalschool|""" +
+            """uptodatefinishconferenceroom|valeronevijao|walterprettytheir|""" +
+            """wolfdyslectic|yodelswartlike|""" +
+            // Lecteurs d'anime-sama, puis de wiflix (relevés par Movix, 10 et 11/2026).
+            """arianathankspecial|caseyseemavoid|claireguessthousand|derricknationtop|""" +
+            """jamesbornmain|jeremyparticipantanything|megankiddifference|teresapoliticallearn""",
         RegexOption.IGNORE_CASE,
     )
 
@@ -83,6 +122,15 @@ class VoeExtractor(private val http: HttpGateway) : SourceExtractor {
                 val nom = paire.substringBefore('=').trim()
                 if (nom.isNotBlank()) cookies[nom] = paire.substringAfter('=').trim()
             }
+
+            // Un vrai 404 (ou 410) : la vidéo a été supprimée. Relevé du 01/12/2026 :
+            // `voe.sx/e/afewkkhmqf3b` et les 20 liens `caseyseemavoid.com` de wiflix
+            // répondent 404 avec la même page « 404 - Not found » de ~119 Ko (scripts
+            // publicitaires et wasm compris), identique pour un identifiant inventé.
+            // Ce n'est pas un défi anti-bot : un lien vivant du même alias répond 200
+            // avec sa charge utile. On rend donc null tout de suite, sans fouiller
+            // cette page à la recherche d'un saut JS qu'elle n'a pas.
+            if (!resp.isRedirect && (resp.status == 404 || resp.status == 410)) return null
 
             val next = nextHop(resp)
             if (next != null && next != url) {

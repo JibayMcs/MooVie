@@ -39,11 +39,13 @@ import kotlin.test.Test
 class HosterHealthProbeTest {
 
     private val panier = listOf(
-        MediaRef.Movie(550, "Fight Club", "1999"),
-        MediaRef.Movie(77338, "Intouchables", "2011"),
-        MediaRef.Movie(603, "Matrix", "1999"),
-        MediaRef.Episode(1416, "Grey's Anatomy", null, 1, 1),
-        MediaRef.Episode(5920, "Mentalist", null, 1, 1),
+        // Langue originale TMDB : sans elle, les providers qui n'émettent de VO
+        // que si elle est connue (vixsrc) restent muets dans cette sonde.
+        MediaRef.Movie(550, "Fight Club", "1999", originalLanguage = "en"),
+        MediaRef.Movie(77338, "Intouchables", "2011", originalLanguage = "fr"),
+        MediaRef.Movie(603, "Matrix", "1999", originalLanguage = "en"),
+        MediaRef.Episode(1416, "Grey's Anatomy", null, 1, 1, originalLanguage = "en"),
+        MediaRef.Episode(5920, "Mentalist", null, 1, 1, originalLanguage = "en"),
     )
 
     @Test
@@ -76,14 +78,20 @@ class HosterHealthProbeTest {
                 porte.withPermit {
                     var resolus = 0
                     var jouables = 0
+                    var injoignables = 0
                     val echantillon = liens.take(ECHANTILLON)
                     for (lien in echantillon) {
                         val flux = runCatching { ExtractorRegistry.resolve(lien) }.getOrNull()
                             ?: continue
                         resolus++
-                        if (runCatching { isStreamPlayable(flux) }.getOrDefault(false)) jouables++
+                        // Une exception de la passerelle n'a jamais reçu de réponse : injoignable.
+                        when (runCatching { verifierFlux(flux) }.getOrDefault(VerdictFlux.Injoignable)) {
+                            VerdictFlux.Jouable -> jouables++
+                            VerdictFlux.Injoignable -> injoignables++
+                            else -> Unit
+                        }
                     }
-                    Ligne(hoster, echantillon.size, resolus, jouables, liens.size)
+                    Ligne(hoster, echantillon.size, resolus, jouables, injoignables, liens.size)
                 }
             }
         }.awaitAll()
@@ -92,11 +100,7 @@ class HosterHealthProbeTest {
             println(
                 "%-18s %6d %8d %8d  %s".format(
                     l.hoster, l.testes, l.resolus, l.jouables,
-                    when {
-                        l.jouables > 0 -> "✅"
-                        l.resolus == 0 -> "⛔ AUCUN RESOLU — extracteur manquant ou domaine changé"
-                        else -> "⛔ résolu mais refusé — en-tête, jeton ou hébergeur mort"
-                    },
+                    verdictHebergeur(l.resolus, l.jouables, l.injoignables),
                 ),
             )
         }
@@ -133,11 +137,27 @@ class HosterHealthProbeTest {
         val testes: Int,
         val resolus: Int,
         val jouables: Int,
+        val injoignables: Int,
         val total: Int,
     )
 
-    private companion object {
+    internal companion object {
         /** Assez pour trancher, pas assez pour y passer la nuit. */
         const val ECHANTILLON = 3
+
+        /**
+         * Le verdict d'un hébergeur à partir de ses trois compteurs.
+         *
+         * « Refusé » n'est écrit que si l'hébergeur a **répondu** : un lien résolu
+         * sans aucune réponse (réseau, CDN injoignable) est dit injoignable, pas refusé.
+         */
+        internal fun verdictHebergeur(resolus: Int, jouables: Int, injoignables: Int): String = when {
+            jouables > 0 -> "✅"
+            resolus == 0 -> "⛔ AUCUN RESOLU - extracteur manquant ou domaine changé"
+            injoignables == resolus ->
+                "⛔ résolu mais injoignable - aucune réponse de l'hébergeur (réseau ou CDN), ce n'est pas un refus"
+            else -> "⛔ résolu mais refusé - en-tête, jeton ou hébergeur mort" +
+                if (injoignables > 0) " ($injoignables sans réponse)" else ""
+        }
     }
 }

@@ -82,5 +82,6 @@ private val KNOWN = mapOf(
     "waaw" to "Waaw",
     "netu" to "Netu",
     "vidapi" to "Vidapi",
+    "vixsrc" to "Vixsrc",
     "frembed" to "Frembed",
 )

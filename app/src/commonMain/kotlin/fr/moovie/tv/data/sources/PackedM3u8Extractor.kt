@@ -11,9 +11,9 @@ import fr.moovie.tv.core.sources.port.SourceExtractor
  * Renifleur générique : page d'embed empaquetée au packer « Dean Edwards » dont
  * le script dé-packé contient une URL HLS.
  *
- * Il ne revendique **aucun domaine** ([canHandle] renvoie toujours false) et
- * n'est essayé qu'en dernier recours, une fois les extracteurs spécifiques
- * épuisés.
+ * Il ne revendique que les hébergeurs de [CLAIMED] (déjà vérifiés comme
+ * résolus par ce moule : ils n'ont plus à être classés « aucun extracteur »),
+ * et reste le dernier recours pour tout autre domaine.
  *
  * Raison d'être : une grande partie des hébergeurs FR partagent le même moule
  * — `/v/{id}` ou `/e/{id}`, un `jwplayer(...).setup({sources:[{file:"…m3u8"}]})`
@@ -31,8 +31,12 @@ class PackedM3u8Extractor(private val http: HttpGateway) : SourceExtractor {
 
     override val hoster = "packed"
 
-    /** Renifleur pur : il ne préempte jamais un extracteur spécifique. */
-    override fun canHandle(url: String): Boolean = false
+    /**
+     * Déclare explicitement les hébergeurs connus de ce moule, sans changer leur
+     * extraction. Enregistré **après** tous les extracteurs spécifiques, il ne
+     * préempte rien.
+     */
+    override fun canHandle(url: String): Boolean = CLAIMED.containsMatchIn(url)
 
     override suspend fun extract(link: EmbedLink): PlayableStream? {
         val origin = originOf(link.url, link.url)
@@ -60,6 +64,23 @@ class PackedM3u8Extractor(private val http: HttpGateway) : SourceExtractor {
             format = StreamFormat.HLS,
             headers = mapOf("Referer" to "$served/", "User-Agent" to Ua.BROWSER),
             language = link.language,
+        )
+    }
+
+    companion object {
+        /**
+         * Hébergeurs vus résolus par le reniflage (échantillon wiflix/coflix).
+         *
+         * **younetu** : sa page ne porte aucune URL vivante en clair. Le seul
+         * `.m3u8` lisible est dans un bloc commenté (jeton de 2020, hôte disparu),
+         * que [PackedJs.findM3u8] ignore désormais ; le flux réel est construit à
+         * l'exécution par un décodeur maison (tableau `agla`, `eval(… .splice …)`)
+         * qu'on ne reproduit pas. Le reniflage rend donc null : c'est volontaire,
+         * et « aucun extracteur » vaut mieux qu'une URL morte « résolue ».
+         */
+        private val CLAIMED = Regex(
+            """^https?://(?:[^/]*\.)?(?:hanerix|lplaygo|morencius|dr0pstream|superplayer|younetu)\.""",
+            RegexOption.IGNORE_CASE,
         )
     }
 }

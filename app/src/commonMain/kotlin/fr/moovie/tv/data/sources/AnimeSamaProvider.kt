@@ -13,6 +13,8 @@ import kotlin.concurrent.Volatile
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -135,6 +137,9 @@ class AnimeSamaProvider(private val http: HttpGateway) : SourceProvider {
         lang: String,
     ): List<EmbedLink> {
         val entrees = saison.lecteurs.mapNotNull { it.getOrNull(episode - 1) }.distinct()
+        // Plafond des appels lien.php simultanés : sans lui, un épisode à beaucoup
+        // de lecteurs ouvre autant de requêtes d'un coup vers anime-sama.
+        val portes = Semaphore(LIEN_CONCURRENCY)
         return coroutineScope {
             entrees.map { entree ->
                 async {
@@ -145,7 +150,15 @@ class AnimeSamaProvider(private val http: HttpGateway) : SourceProvider {
                         when {
                             id == null -> null
                             !worthResolving(saison.meta[id]) -> null
-                            else -> saison.jeton?.let { resolveLien(it, id, dossier) }
+                            else -> when (val jeton = saison.jeton) {
+                                // Cas dégradé attendu, mais silencieux sans cette trace :
+                                // c'est aussi ce que donne un format de page cassé.
+                                null -> {
+                                    println("[anime-sama] repère lien:$id écarté : la page de saison n'a pas de jeton")
+                                    null
+                                }
+                                else -> portes.withPermit { resolveLien(jeton, id, dossier) }
+                            }
                         }
                     }
                     url?.let { EmbedLink(url = it, hoster = hosterOf(it), language = lang) }
@@ -399,5 +412,8 @@ class AnimeSamaProvider(private val http: HttpGateway) : SourceProvider {
         /** Restreint au jeu de caractères mesuré : le jeton part tel quel dans l'URL. */
         private val JETON = Regex("""var\s+epsJeton\s*=\s*["']([A-Za-z0-9._-]+)["']""")
         private val LIEN = Regex("""lien:(\d+)""")
+
+        /** Appels lien.php simultanés au plus, par résolution d'un épisode. */
+        private const val LIEN_CONCURRENCY = 4
     }
 }

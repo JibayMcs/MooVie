@@ -3,6 +3,29 @@ package fr.moovie.tv.core.sources.usecase
 import fr.moovie.tv.core.sources.model.EmbedLink
 
 /**
+ * Clé de dédoublonnage d'une URL : schéma et hôte en minuscules, sans fragment
+ * ni barre finale. Le chemin et la requête restent tels quels (ils portent
+ * l'identifiant du lien et peuvent être sensibles à la casse).
+ */
+internal fun normalizedLinkUrl(url: String): String {
+    val sansFragment = url.trim().substringBefore('#')
+    val m = Regex("^([A-Za-z][A-Za-z0-9+.-]*://[^/?]*)(.*)$").find(sansFragment)
+        ?: return sansFragment.trimEnd('/')
+    val reste = m.groupValues[2]
+    val chemin = reste.substringBefore('?').trimEnd('/')
+    val requete = if ('?' in reste) "?" + reste.substringAfter('?') else ""
+    return m.groupValues[1].lowercase() + chemin + requete
+}
+
+/**
+ * Retire les liens qui désignent la même URL (normalisée) en gardant le
+ * premier : la liste doit arriver triée par priorité de catalogue, le plus
+ * prioritaire gagne. Le catalogue « Multi » de Movix repropose en effet des
+ * liens déjà rendus par les catalogues natifs.
+ */
+fun List<EmbedLink>.dedupeByUrl(): List<EmbedLink> = distinctBy { normalizedLinkUrl(it.url) }
+
+/**
  * Prochain lien à tenter pour la langue demandée.
  *
  * **Aucune substitution entre langues.** Chaque étiquette désigne un montage

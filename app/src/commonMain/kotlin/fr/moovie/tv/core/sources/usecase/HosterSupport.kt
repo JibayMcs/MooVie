@@ -52,7 +52,6 @@ val UNSUPPORTED_HOSTERS: Set<String> = setOf(
     "sendvid",
     "serix",
     "ssblongvu",
-    "vidara",
     "vido",
     "vidsonic",
     "xshotcok",

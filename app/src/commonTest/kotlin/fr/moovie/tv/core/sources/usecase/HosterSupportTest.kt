@@ -18,7 +18,7 @@ class HosterSupportTest {
     @Test
     fun `un hebergeur jamais lisible est ecarte`() {
         assertFalse(isHosterSupported("netu"))
-        assertFalse(isHosterSupported("vidara"))
+        assertFalse(isHosterSupported("savefiles"))
         assertFalse(isHosterSupported("flemmix"))
     }
 

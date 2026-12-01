@@ -32,6 +32,7 @@ object ExtractorRegistry {
     val gateway: HttpGateway get() = passerelleSources
 
     private val voe = VoeExtractor(gateway)
+    private val packed = PackedM3u8Extractor(gateway)
 
     private val resolution = StreamResolution(
         extractors = listOf(
@@ -43,6 +44,7 @@ object ExtractorRegistry {
             // Avant DirectStream : le fragment `#audio=` doit être retiré et la
             // piste transmise, ce que DirectStream ne ferait pas.
             PurStreamExtractor(),
+            VixsrcExtractor(),
             // Avant DirectStream pour la même raison que SwiftFlow : le CDN
             // exige un Referer. Choisi par nom d'hébergeur (CDN partagé).
             NakiosExtractor(),
@@ -52,17 +54,23 @@ object ExtractorRegistry {
             FsvidExtractor(gateway),
             VidzyExtractor(gateway),
             UqloadExtractor(gateway),
+            // Avant dood : doods.to est un domaine veev que DoodStream ne sait pas lire.
+            VeevExtractor(gateway),
+            VidaraExtractor(gateway),
+            VidmolyExtractor(gateway),
             DoodStreamExtractor(gateway),
             SibnetExtractor(gateway),
             SeekStreamingExtractor(gateway),
             AnsembedExtractor(gateway),
             voe,
             LuluExtractor(gateway),
+            // En dernier : il ne revendique que les hébergeurs reniflés connus.
+            packed,
         ),
         // Du plus spécifique au plus générique : VOE se reconnaît à une charge
         // utile qui n'appartient qu'à lui, PackedM3u8Extractor à une simple forme
         // de page, donc en dernier.
-        sniffers = listOf(voe, PackedM3u8Extractor(gateway)),
+        sniffers = listOf(voe, packed),
     )
 
     fun extractorFor(url: String): SourceExtractor? = resolution.extractorFor(url)

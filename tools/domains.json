@@ -6,9 +6,10 @@
     "fstream": ["https://french-stream.net", "https://fs26.lol"],
     "cinestream": ["https://cinestream.info"],
     "animesama": ["https://anime-sama.to"],
-    "wiflix": ["https://apis.wavewatch.cc", "https://apis.wavewatch.top"],
+    "wiflix": ["https://apis.wavewatch.surf"],
     "purstream": ["https://api.purstream.id"],
     "nakios": ["https://api.nakios.rent"],
-    "coflix": ["https://coflix.esq"]
+    "coflix": ["https://coflix.esq"],
+    "movix": ["https://api.movix.men"]
   }
 }

@@ -108,17 +108,18 @@ class WiflixProvider(private val http: HttpGateway) : SourceProvider {
 
     companion object {
         /**
-         * Le backend de scraping, partagé par ToFlix et WaveWatch. Migré de `.top` vers `.cc` le 23/10/2026 :
-         * `.top` redirige en 301 vers `.cc`, qui sert toujours `apiwiflix.php`.
+         * Le backend de scraping, partagé par ToFlix et WaveWatch. Migré vers `.surf` le 01/12/2026 :
+         * `.cc`, `.top` et `.icu` redirigent en 301 (`.cc` → `.icu` → `.surf`), `.surf` sert
+         * directement `apiwiflix.php` en 200. Vérifié au curl depuis une connexion résidentielle.
          */
-        const val BASE = "https://apis.wavewatch.cc"
+        const val BASE = "https://apis.wavewatch.surf"
 
         /**
          * Ce que la page lecteur des deux sites présente comme origine. Passé
-         * à `.cc` le 23/10/2026, en même temps que [BASE] : les embeds wiflix
-         * sont désormais servis depuis `wwembed.wavewatch.cc`.
+         * à `.surf` le 01/12/2026, en même temps que [BASE] : `wwembed.wavewatch.cc`
+         * redirige vers `.icu` puis `.surf`, qui sert directement l'embed.
          */
-        const val EMBED_ORIGIN = "https://wwembed.wavewatch.cc"
+        const val EMBED_ORIGIN = "https://wwembed.wavewatch.surf"
 
         /**
          * `let allSources = [ … ];` — le tableau est du JSON valide, y compris

@@ -12,13 +12,21 @@ import fr.moovie.tv.core.sources.port.SourceProvider
  */
 object ProviderRegistry {
     val all: List<SourceProvider> = listOf(
-        // En tête : c'est le seul catalogue qui rend le fichier lui-même plutôt
-        // qu'un embed à désobfusquer. Rien à casser au prochain changement de
-        // format, donc le candidat le plus sûr à essayer en premier.
-        SwiftFlowProvider(ExtractorRegistry.gateway),
-        // Après SwiftFlow : un master HLS dont VF et VO sont deux pistes audio,
-        // émises comme deux liens (voir PurStreamProvider).
+        // En tête : un master HLS dont VF et VO sont deux pistes audio, émises
+        // comme deux liens (voir PurStreamProvider), et surtout le seul
+        // catalogue dont l'**épisode** se vérifie : le chemin du master porte
+        // l'id TMDB, la saison et l'épisode (`/tv/31917/S07/E05/`), contrôlés
+        // par `confirms`.
+        //
+        // SwiftFlow était devant. Ses fichiers sont nommés par saison et
+        // épisode, mais rien ne garantit leur contenu : sur Pretty Little Liars
+        // S7, `S07-E04.mp4` contient l'épisode 5, `S07-E05.mp4` l'épisode 6
+        // (vérifié image par image contre PurStream et frembed, 01/12/2026).
+        // Joué en premier, il coinçait l'utilisateur un épisode trop loin.
         PurStreamProvider(ExtractorRegistry.gateway),
+        // Rend le fichier lui-même plutôt qu'un embed à désobfusquer : rien à
+        // casser au prochain changement de format, d'où sa place juste après.
+        SwiftFlowProvider(ExtractorRegistry.gateway),
         // MP4 directs, indexés par id TMDB : VF le plus souvent, d'autres langues
         // admises si l'API les déclare. Rien à désobfusquer.
         NakiosProvider(ExtractorRegistry.gateway),
@@ -45,9 +53,22 @@ object ProviderRegistry {
         // (il refuse ceux dont la date de sortie ne correspond pas à TMDB) mais
         // apporte des hébergeurs que personne d'autre ne sert.
         WiflixProvider(ExtractorRegistry.gateway),
-        // Catalogue en version originale (PurStream et Nakios en servent aussi) :
-        // il rend le réglage VO utilisable, et l'app regardable pour un public
-        // non francophone.
-        VidapiProvider(ExtractorRegistry.gateway),
+        // vidapi **retiré le 01/12/2026**, définitivement : l'API
+        // `streamdata.vaplayer.ru` ne rend plus `stream_urls` (19/11/2026) mais
+        // des `cast_urls`, des liens `remoteconsultinggroup.site/...` que
+        // Cloudflare refuse en 403 sans navigateur, quels que soient User-Agent
+        // et Referer (vérifié au curl). Le garder aurait produit un catalogue
+        // muet sur chaque appareil, au prix d'une requête par ouverture de fiche.
+        // La classe VidapiProvider reste, avec ses tests, au cas où le format
+        // reviendrait.
+        //
+        // Seul catalogue dédié à la VO depuis : vixsrc, indexé par id TMDB, sans
+        // jeton ni Turnstile ; la VO y est la piste audio dans la langue
+        // originale TMDB (PurStream et Nakios en servent aussi).
+        VixsrcProvider(ExtractorRegistry.gateway),
+        // Dernier : Movix agrège trois routes publiques (cpasmal, liens
+        // communautaires, « Multi ») pour compléter les catalogues natifs, sans
+        // jamais passer devant eux.
+        MovixProvider(ExtractorRegistry.gateway),
     )
 }

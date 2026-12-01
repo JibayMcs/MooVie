@@ -101,6 +101,23 @@ class VidapiProviderTest {
         assertTrue(VidapiProvider(FakeGateway(empty)).sourcesFor(MediaRef.Movie(1, "X")).isEmpty())
     }
 
+    /**
+     * Réponse réelle du 19/11/2026 (`tmdb=603&type=movie`) : `stream_urls` a disparu,
+     * il ne reste que `cast_urls`, des URL de diffusion que Cloudflare refuse (403)
+     * sans navigateur. Ce n'est pas un flux : on ne doit rien rendre.
+     */
+    @Test
+    fun `le format sans stream_urls ne rend aucun lien`() = runTest {
+        val json = """
+            {"status_code":"200","data":{"title":"The Matrix 1999","imdb_id":"tt0133093",
+              "file_name":"The Matrix (1999) [1080p]/The.Matrix.1999.1080p.BrRip.x264.YIFY.mp4",
+              "cast_urls":["https://nextgenmarketinghub.site/mKTGUdZlu/plc/AAA","https://nextgenmarketinghub.site/mKTGUdZlu/plc/BBB"]},
+             "default_subs":[],"thumbnails_url":"https://vidapi.cloud/static/x/thumbnails.vtt"}
+        """.trimIndent()
+
+        assertTrue(VidapiProvider(FakeGateway(json)).sourcesFor(MediaRef.Movie(603, "The Matrix", "1999")).isEmpty())
+    }
+
     @Test
     fun `une reponse illisible ne fait pas tomber le provider`() = runTest {
         assertTrue(VidapiProvider(FakeGateway("<html>503</html>")).sourcesFor(MediaRef.Movie(1, "X")).isEmpty())
