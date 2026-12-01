@@ -12,6 +12,7 @@ import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.AspectRatioFrameLayout
@@ -65,9 +66,23 @@ fun TrailerPreview(
         // écrit dans le cache, ses segments sont en HTTPS. Il faut les deux.
         val sources = DefaultDataSource.Factory(context, http)
         ExoPlayer.Builder(context)
+            // Tampon réduit, comme le lecteur principal : un aperçu muet n'a pas
+            // besoin de 50 s d'avance.
+            .setLoadControl(
+                DefaultLoadControl.Builder()
+                    .setBufferDurationsMs(15_000, 30_000, 1_500, 3_000)
+                    .setTargetBufferBytes(16 * 1024 * 1024)
+                    .setPrioritizeTimeOverSizeThresholds(false)
+                    .build(),
+            )
             .setMediaSourceFactory(DefaultMediaSourceFactory(sources))
             .build()
             .apply {
+                // Plafond 720p, doublé côté manifeste (YoutubeDash).
+                trackSelectionParameters = trackSelectionParameters.buildUpon()
+                    .setMaxVideoSize(1280, 720)
+                    .setMaxVideoBitrate(4_000_000)
+                    .build()
                 setMediaItem(MediaItem.fromUri(stream.url))
                 this.volume = volume.coerceIn(0f, 1f)
                 repeatMode = Player.REPEAT_MODE_OFF

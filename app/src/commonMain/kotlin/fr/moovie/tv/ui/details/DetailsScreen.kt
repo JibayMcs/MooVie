@@ -74,6 +74,9 @@ import androidx.compose.material3.ProvideTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import kotlinx.coroutines.flow.distinctUntilChanged
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -1058,6 +1061,29 @@ fun DetailsScreenContent(
         // de plus et d'une image de retard.
         val densite = LocalDensity.current
         val hautDesOnglets = with(densite) { hauteurHero.roundToPx() }
+
+        // Le hero sorti de l'écran (page défilée au-delà de sa hauteur), son
+        // aperçu décode pour rien : on le met en pause, et on le relance au
+        // retour, seulement si c'est nous qui l'avions arrêté. Sur une box
+        // S905X, c'est un décodeur de moins pendant qu'on parcourt la fiche.
+        LaunchedEffect(trailerController, hautDesOnglets, apercuPossible) {
+            val lecteur = trailerController ?: return@LaunchedEffect
+            if (!apercuPossible || hautDesOnglets <= 0) return@LaunchedEffect
+            var misEnPause = false
+            snapshotFlow { pageScroll.value >= hautDesOnglets }
+                .distinctUntilChanged()
+                .collect { horsEcran ->
+                    if (horsEcran) {
+                        if (lecteur.isPlaying) {
+                            lecteur.pause()
+                            misEnPause = true
+                        }
+                    } else if (misEnPause) {
+                        misEnPause = false
+                        if (!lecteur.isPlaying) lecteur.togglePause()
+                    }
+                }
+        }
         // Défini une fois pour les deux fiches : c'est la même barre, au même
         // endroit, et la dupliquer aurait fini par la faire diverger.
         val barreOnglets: @Composable () -> Unit = {
@@ -1446,6 +1472,13 @@ fun DetailsScreenContent(
                             it.episodeNumber == s.resumeEpisode
                         } ?: s.episodes.firstOrNull { it.episodeNumber > 0 }
 
+                        // L'épisode à reprendre figure-t-il dans la saison affichée ?
+                        // `resumeEpisode` ne vaut que pour la saison de la reprise : un
+                        // changement de saison à la main le remet à zéro, et la descente
+                        // retombe alors sur le premier épisode.
+                        val reprendreAffiche = s.resumeEpisode > 0 &&
+                            s.episodes.any { it.episodeNumber == s.resumeEpisode }
+
                         // ── Blocs partagés par les deux mises en page ────────
                         //
                         // Écrits une fois et posés à deux endroits : au doigt
@@ -1515,7 +1548,30 @@ fun DetailsScreenContent(
                             }
                         }
                         val seasonsState = rememberLazyListState()
-                        MoovieRail(seasonsState) {
+                        // À l'arrivée, la saison en cours doit être visible dans la
+                        // rangée : sur une série de vingt saisons, celle qu'on reprend
+                        // serait hors cadre. Une seule fois par fiche : ensuite c'est le
+                        // geste de l'utilisateur qui décide, et un défilement imposé à
+                        // chaque changement de saison déplacerait celle qu'il vient de
+                        // choisir.
+                        var saisonsPlacees by remember(seriesId) { mutableStateOf(false) }
+                        LaunchedEffect(seriesId) {
+                            if (saisonsPlacees) return@LaunchedEffect
+                            saisonsPlacees = true
+                            val rang = s.details.seasons
+                                .filter { it.seasonNumber > 0 }
+                                .indexOfFirst { it.seasonNumber == s.season }
+                            if (rang > 0) runCatching { seasonsState.scrollToItem(rang) }
+                        }
+                        // Entrer dans la rangée depuis le haut (ou d'ailleurs) donne le
+                        // focus à la saison sélectionnée, pas au voisin géométrique du
+                        // bouton « Télécharger la saison » (S3 quand on reprend S7). Ce
+                        // `FocusRequester` est distinct de `primaryFocus` : il est posé
+                        // sur la saison courante en TV comme en compact. Si elle n'est
+                        // pas composée, la demande échoue en silence et le focus reste
+                        // où le système l'a mis.
+                        val saisonCourante = remember { FocusRequester() }
+                        MoovieRail(seasonsState, firstFocus = saisonCourante) {
                             LazyRow(
                                 state = seasonsState,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1541,10 +1597,28 @@ fun DetailsScreenContent(
                                         // `primaryModifier` porte un
                                         // `FocusRequester` unique, qui ne peut pas
                                         // être posé sur deux nœuds à la fois.
-                                        modifier = if (isCurrent && compact) {
+                                        modifier = (if (isCurrent && compact) {
                                             primaryModifier
                                         } else {
                                             Modifier
+                                        })
+                                            .then(
+                                                if (isCurrent) {
+                                                    Modifier.focusRequester(saisonCourante)
+                                                } else {
+                                                    Modifier
+                                                },
+                                            )
+                                            .onPreviewKeyEvent { event ->
+                                            // Descendre depuis une saison mène à l'épisode à
+                                            // reprendre, et non au premier de la liste : la
+                                            // recherche de focus native prend le voisin le
+                                            // plus proche, soit l'épisode 1. Sans reprise
+                                            // dans la saison affichée, on garde ce geste.
+                                            event.type == KeyEventType.KeyDown &&
+                                                event.key == Key.DirectionDown &&
+                                                reprendreAffiche &&
+                                                runCatching { resumeEpisodeFocus.requestFocus() }.isSuccess
                                         },
                                     ) {
                                         // Compté une fois : le libellé et la couleur
@@ -1669,15 +1743,6 @@ fun DetailsScreenContent(
                                             runCatching { primaryFocus.requestFocus() }.isSuccess
                                         else -> false
                                     }
-                                }.onFocusChanged {
-                                    // Voir RowSlot sur l'accueil : le délai laisse
-                                    // passer le `bringIntoView` du système, qui
-                                    // part sur la même prise de focus et
-                                    // écraserait l'alignement.
-                                    // La page défile désormais en bloc partout :
-                                    // c'est `bringIntoView` qui recentre, il n'y
-                                    // a plus de liste paresseuse à caler.
-                                    Unit
                                 },
                             ) {
                                 EpisodeRow(
@@ -2485,7 +2550,7 @@ private fun emptySourcesReason(state: SourcesState.Active): String? {
 @Composable
 private fun SkeletonRows(modifier: Modifier = Modifier) {
     val transition = rememberInfiniteTransition(label = "skeleton")
-    val alpha by transition.animateFloat(
+    val alpha = transition.animateFloat(
         initialValue = 0.25f,
         targetValue = 0.6f,
         animationSpec = infiniteRepeatable(tween(700), RepeatMode.Reverse),
@@ -2498,7 +2563,9 @@ private fun SkeletonRows(modifier: Modifier = Modifier) {
                     .fillMaxWidth()
                     .height(46.dp)
                     .clip(MoovieShape)
-                    .background(Color.White.copy(alpha = alpha * 0.15f)),
+                    // Alpha lu en phase de dessin : l'animation ne recompose plus
+                    // les cinq lignes à chaque image.
+                    .drawBehind { drawRect(Color.White.copy(alpha = alpha.value * 0.15f)) },
             )
         }
     }

@@ -92,7 +92,7 @@ class YoutubeDashTest {
     }
 
     @Test
-    fun `l'echelle est limitee aux deux meilleurs formats`() {
+    fun `l'echelle est plafonnee a 720p et limitee a deux formats`() {
         val mpd = buildYoutubeDashManifest(
             listOf(
                 video(137, 1080), video(136, 720), video(135, 480),
@@ -101,8 +101,15 @@ class YoutubeDashTest {
         )
         assertNotNull(mpd)
         val ids = Regex("""<Representation id="(\d+)"""").findAll(mpd).map { it.groupValues[1] }.toList()
-        // 1080p, 720p, et l'audio. Pas de barreau à 144p sur lequel démarrer.
-        assertEquals(listOf("137", "136", "140"), ids)
+        // Le 1080p est écarté (plafond 720p) : 720p, 480p, et l'audio.
+        assertEquals(listOf("136", "135", "140"), ids)
+    }
+
+    @Test
+    fun `sans barreau a 720p ou moins on garde ce qui existe`() {
+        val mpd = buildYoutubeDashManifest(listOf(video(137, 1080), audio()))
+        assertNotNull(mpd)
+        assertTrue(mpd.contains("id=\"137\""))
     }
 
     @Test

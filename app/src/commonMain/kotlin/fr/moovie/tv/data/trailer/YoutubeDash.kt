@@ -70,10 +70,17 @@ data class YtTrack(
  * diverger, et un lecteur aurait joué autre chose que l'autre sans que rien ne
  * le dise.
  */
-internal fun youtubeVideoTracks(tracks: List<YtTrack>): List<YtTrack> = tracks
-    .filter { it.isVideo && it.container == "video/mp4" && it.codecs.startsWith("avc1") }
-    .filter { it.initRange != null && it.indexRange != null }
-    .sortedByDescending { it.height }
+internal fun youtubeVideoTracks(tracks: List<YtTrack>): List<YtTrack> {
+    val candidates = tracks
+        .filter { it.isVideo && it.container == "video/mp4" && it.codecs.startsWith("avc1") }
+        .filter { it.initRange != null && it.indexRange != null }
+    // Plafond à 720p : un aperçu décoratif n'a aucune raison de décoder du 1080p
+    // sur un SoC de box. Sans barreau assez bas, on garde tout plutôt que rien.
+    val capped = candidates.filter { it.height in 1..YOUTUBE_MAX_HEIGHT }
+    return (capped.ifEmpty { candidates }).sortedByDescending { it.height }
+}
+
+private const val YOUTUBE_MAX_HEIGHT = 720
 
 internal fun youtubeAudioTracks(tracks: List<YtTrack>): List<YtTrack> = tracks
     .filter { it.isAudio && it.container == "audio/mp4" && it.codecs.startsWith("mp4a") }
