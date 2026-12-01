@@ -208,13 +208,11 @@ kotlin {
             dependsOn(commonMain)
             dependencies {
                 implementation("com.squareup.okhttp3:okhttp:4.12.0")
-                implementation("com.squareup.okhttp3:logging-interceptor:4.12.0")
                 // DNS-over-HTTPS : contourne le blocage DNS des FAI sur les domaines sources
                 implementation("com.squareup.okhttp3:okhttp-dnsoverhttps:4.12.0")
                 // Moteur Ktor adossé à OkHttp : `preconfigured` lui passe le
                 // client existant, cache et interceptors compris.
                 implementation("io.ktor:ktor-client-okhttp:3.0.3")
-                implementation("org.jsoup:jsoup:1.18.1")
                 // Encodage QR seulement (Java pur, sans dépendance Android) :
                 // l'appairage du téléphone en affiche un. Le codage QR est du
                 // Reed-Solomon et du masquage — pas quelque chose qu'on écrit
@@ -296,6 +294,9 @@ kotlin {
                 implementation("androidx.media3:media3-ui:1.4.1")
                 implementation("androidx.media3:media3-datasource-okhttp:1.4.1")
                 implementation("androidx.media3:media3-session:1.4.1")
+                // Profils de base (baseline profiles) : dépendance directe pour que la
+                // version résolue ne dépende plus de ce que tirent les autres libs.
+                implementation("androidx.profileinstaller:profileinstaller:1.4.1")
             }
         }
 
@@ -342,7 +343,8 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
@@ -409,6 +411,8 @@ tasks.withType<Test>().configureEach {
         // `moovie.title` compte autant que l'identifiant : les catalogues
         // cherchent par titre, l'id TMDB ne servant qu'à confirmer.
         "moovie.tmdb", "moovie.title", "moovie.season", "moovie.episode",
+        // Trace d'épisodes (EpisodeTraceProbeTest) : liste d'épisodes, captures.
+        "moovie.episodes", "moovie.frames", "moovie.at", "moovie.movie", "moovie.provider",
     ).forEach { key ->
         System.getProperty(key)?.let { systemProperty(key, it) }
     }
