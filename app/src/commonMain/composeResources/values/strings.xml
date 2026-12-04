@@ -638,6 +638,8 @@
     <string name="player_source_reverted">Ce flux ne démarre pas : retour à la source précédente.</string>
     <string name="player_source_dead">Ne répond pas</string>
     <string name="details_download_best">Télécharger en meilleure qualité</string>
+    <string name="details_download_remove">Téléchargé · supprimer le fichier</string>
+    <string name="details_download_remove_question">Supprimer ce téléchargement ? Le fichier sera effacé de l\'appareil, la lecture repassera par les sources.</string>
     <string name="settings_update_prereleases">Recevoir les préversions</string>
     <string name="settings_update_prereleases_help">Propose aussi les versions de test (« rc »), publiées avant la version définitive pour être éprouvées. Elles peuvent contenir des défauts ; désactivé, seules les versions finales sont proposées.</string>
 
