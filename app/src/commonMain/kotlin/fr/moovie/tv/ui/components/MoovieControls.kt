@@ -125,6 +125,18 @@ fun MoovieButton(
     remplissage: Color? = null,
     content: @Composable RowScope.() -> Unit,
 ) {
+    // Un appui long ouvre un menu ou une modale qui fait perdre le focus au
+    // bouton : on note où le rendre, comme [MoovieCard] (voir
+    // [MoovieFocusMemory]). Sans ça, `restore()` ne faisait rien, ou rendait le
+    // focus à une carte périmée d'un autre écran.
+    val selfFocus = remember { FocusRequester() }
+    val focusMemory = LocalMoovieFocusMemory.current
+    val longClick = onLongClick?.let {
+        {
+            focusMemory.capture(selfFocus)
+            it()
+        }
+    }
     val interaction = remember { MutableInteractionSource() }
     val focused by interaction.collectIsFocusedAsState()
     val hovered = interaction.survolSiPointeur()
@@ -192,14 +204,15 @@ fun MoovieButton(
                         )
                 }
             )
-            .then(longPressKeys(onLongClick))
-            .secondaryClick(onLongClick)
+            .then(longPressKeys(longClick))
+            .secondaryClick(longClick)
+            .then(if (longClick != null) Modifier.focusRequester(selfFocus) else Modifier)
             .combinedClickable(
                 interactionSource = interaction,
                 indication = null,
                 enabled = enabled,
                 onClick = onClick,
-                onLongClick = onLongClick,
+                onLongClick = longClick,
             )
             .padding(contentPadding),
         verticalAlignment = Alignment.CenterVertically,

@@ -49,7 +49,19 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.foundation.focusGroup
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
@@ -117,6 +129,12 @@ private const val COMPACT_COLUMNS = 3
  * n'arrive au bout, assez petit pour ne pas tirer des pages qu'on ne verra pas.
  */
 private const val PREFETCH_AHEAD = 10
+
+/**
+ * Images pendant lesquelles on retente de poser le focus d'arrivée sur le genre
+ * visé, le temps que le volet défile jusqu'à lui et le compose.
+ */
+private const val FOCUS_ATTEMPTS = 10
 
 /**
  * Page « Catalogue » : les genres à gauche, la grille du genre choisi à droite.
@@ -187,11 +205,18 @@ fun CatalogScreenContent(
     }
 
     // Le focus arrive sur le volet, pas sur la grille : c'est lui qui pilote la
-    // page. Les genres arrivent après la 1re composition (appel TMDB), on
-    // retente donc tant que la liste n'est pas posée.
+    // page. Les genres arrivent après la 1re composition (appel TMDB), et le
+    // genre visé peut être loin dans le volet : le défilement qui l'amène à
+    // l'écran part dans un effet concurrent (`GenrePane`), si bien qu'au premier
+    // essai son bouton n'est souvent pas encore composé. On retente donc
+    // quelques images, au lieu d'un essai unique qui échouait en silence à
+    // l'arrivée par « En voir plus ».
     LaunchedEffect(focusIndex) {
         if (entries.isEmpty() || focusIndex < 0) return@LaunchedEffect
-        runCatching { firstGenreFocus.requestFocus() }
+        repeat(FOCUS_ATTEMPTS) {
+            if (runCatching { firstGenreFocus.requestFocus() }.isSuccess) return@LaunchedEffect
+            withFrameNanos { }
+        }
     }
 
     // Le genre affiché, pour l'en-tête des deux dispositions. Il vivait dans la
@@ -384,6 +409,7 @@ private fun GenreChipRow(
     }
 }
 
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 private fun GenrePane(
     entries: List<CatalogEntry>,
@@ -407,6 +433,19 @@ private fun GenrePane(
         }
     }
 
+    // Le genre ne suit le focus que si celui-ci vient d'un appui Haut/Bas dans
+    // le volet, comme dans les réglages. Revenir de la grille par Gauche pose le
+    // focus sur le genre *géométriquement* voisin de la carte quittée, qui
+    // n'est presque jamais celui affiché : sans ce garde-fou, ce simple retour
+    // sélectionnait ce voisin et remplaçait la grille qu'on venait de quitter.
+    var navKeyDriven by remember { mutableStateOf(true) }
+    // Et le retour se pose sur le genre affiché, pas sur ce voisin : sinon
+    // Haut/Bas repartiraient d'une ancre arbitraire. Le requérant n'est rendu
+    // que s'il est attaché (le genre peut être hors de la fenêtre composée de
+    // la liste paresseuse), sinon Compose garde sa recherche par défaut.
+    val selectedGenreFocus = remember { FocusRequester() }
+    var selectedAttached by remember { mutableStateOf(false) }
+
     // Volet défilant : films et séries réunis font une quarantaine d'entrées,
     // bien au-delà de ce qu'un écran affiche.
     LazyColumn(
@@ -414,11 +453,30 @@ private fun GenrePane(
         modifier = Modifier
             .width(NAV_WIDTH)
             .fillMaxHeight()
-            .background(MOOVIE_SURFACE),
+            .background(MOOVIE_SURFACE)
+            // Piloté par les touches et non par le focus perdu : Compose notifie
+            // la perte avant le gain, un drapeau remis à zéro sur la perte
+            // annulerait le changement de genre qu'il doit servir.
+            .onPreviewKeyEvent { event ->
+                if (event.type == KeyEventType.KeyDown) {
+                    when (event.key) {
+                        Key.DirectionUp, Key.DirectionDown -> navKeyDriven = true
+                        // Droite : on quitte le volet. Un retour du focus ici
+                        // sans nouvel appui sera un repli, pas un choix.
+                        Key.DirectionRight -> navKeyDriven = false
+                        else -> Unit
+                    }
+                }
+                false
+            }
+            .focusProperties {
+                enter = { if (selectedAttached) selectedGenreFocus else FocusRequester.Default }
+            }
+            .focusGroup(),
         contentPadding = PaddingValues(vertical = 40.dp, horizontal = 20.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        item(key = "title") {
+        item(key = "title", contentType = "title") {
             Column {
                 Text(
                     // Le nom du volet, pas celui de la page : celui-ci est
@@ -443,6 +501,12 @@ private fun GenrePane(
                     is CatalogEntry.GenreEntry -> "g-${entry.isTv}-${entry.genre.id}"
                 }
             },
+            contentType = { _, entry ->
+                when (entry) {
+                    is CatalogEntry.Header -> "header"
+                    is CatalogEntry.GenreEntry -> "genre"
+                }
+            },
         ) { index, entry ->
             when (entry) {
                 is CatalogEntry.Header -> Text(
@@ -457,6 +521,12 @@ private fun GenrePane(
                 is CatalogEntry.GenreEntry -> {
                     val isSelected = selection?.isTv == entry.isTv && selection.genreId == entry.genre.id
                     val isFirstGenre = index == focusIndex
+                    if (isSelected) {
+                        DisposableEffect(Unit) {
+                            selectedAttached = true
+                            onDispose { selectedAttached = false }
+                        }
+                    }
                     MoovieButton(
                         onClick = { onSelectGenre(entry.isTv, entry.genre.id) },
                         // Appui long OK à la télécommande, clic droit à la souris.
@@ -468,10 +538,13 @@ private fun GenrePane(
                             // Valider pour découvrir le contenu d'un genre
                             // imposerait un aller-retour par genre.
                             .onFocusChanged {
-                                if (it.isFocused) onSelectGenre(entry.isTv, entry.genre.id)
+                                if (it.isFocused && navKeyDriven) onSelectGenre(entry.isTv, entry.genre.id)
                             }
                             .then(
                                 if (isFirstGenre) Modifier.focusRequester(firstGenreFocus) else Modifier,
+                            )
+                            .then(
+                                if (isSelected) Modifier.focusRequester(selectedGenreFocus) else Modifier,
                             ),
                     ) {
                         Text(
@@ -540,9 +613,14 @@ private fun ResultsGrid(
 
     // Résumé des téléchargements par titre, calculé une fois pour toute la
     // grille : chaque affiche n'a qu'à s'y indexer.
-    val downloadsByTitle by remember { DownloadRepository.partages }
-        .collectAsState(initial = emptyList())
-        .let { state -> remember(state.value) { mutableStateOf(state.value.byTitle()) } }
+    //
+    // Résumé dérivé **dans le flux** et lu seulement dans la pastille de chaque
+    // affiche : la progression est persistée à chaque écriture, et lire la
+    // liste brute ici recomposait toute la grille à chaque segment téléchargé.
+    // `distinctUntilChanged` écarte en plus les écritures sans effet visible.
+    val downloadsByTitle by remember {
+        DownloadRepository.partages.map { it.byTitle() }.distinctUntilChanged()
+    }.collectAsState(initial = emptyMap())
 
     LazyVerticalGrid(
         state = gridState,
@@ -572,7 +650,7 @@ private fun ResultsGrid(
         // ici elle défile avec les affiches, ce qui la fait disparaître dès
         // qu'on descend — et au D-pad, elle se retrouve naturellement au-dessus
         // de la première rangée, donc atteignable d'une flèche vers le haut.
-        item(span = { GridItemSpan(maxLineSpan) }) {
+        item(span = { GridItemSpan(maxLineSpan) }, contentType = "filters") {
             SearchFilterBar(
                 filters = filters,
                 onChange = onFiltersChange,
@@ -588,7 +666,11 @@ private fun ResultsGrid(
             )
         }
 
-        itemsIndexed(items, key = { _, it -> "${it.id}_${it.isTv}" }) { _, item ->
+        itemsIndexed(
+            items,
+            key = { _, it -> "${it.id}_${it.isTv}" },
+            contentType = { _, _ -> "poster" },
+        ) { _, item ->
             val key = if (item.isTv) "tv:${item.id}" else "movie:${item.id}"
             MooviePosterCard(
                 posterUrl = item.posterUrl(),

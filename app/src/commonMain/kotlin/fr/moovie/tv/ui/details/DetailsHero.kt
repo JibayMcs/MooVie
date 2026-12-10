@@ -22,7 +22,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextOverflow
@@ -42,6 +41,8 @@ import fr.moovie.tv.resources.media_series
 import fr.moovie.tv.ui.adaptive.HeightClass
 import fr.moovie.tv.ui.adaptive.LocalHeightClass
 import fr.moovie.tv.ui.components.MoovieAsyncImage
+import fr.moovie.tv.ui.components.flouComplementaire
+import fr.moovie.tv.ui.components.rememberModeleFlou
 import fr.moovie.tv.ui.theme.MoovieShape
 import org.jetbrains.compose.resources.stringResource
 import fr.moovie.tv.ui.theme.MOOVIE_BG
@@ -176,7 +177,12 @@ internal fun DetailsHero(
         // en bandeau en perd la moitié, mais floutée elle ne prétend plus être
         // une image — elle redevient une couleur, tirée du titre lui-même. Un
         // cadre noir aurait été plus honnête et beaucoup plus triste.
-        val fond = backdropUrl ?: afficheUrl
+        //
+        // Le flou de l'affiche passe par une miniature agrandie, pas par
+        // `Modifier.blur` seul : sous l'API 31 ce dernier ne fait rien, et la
+        // Mi Box montrait l'affiche w342 nette et étirée sur tout le hero.
+        val modeleFlou = rememberModeleFlou(if (backdropUrl == null) afficheUrl else null)
+        val fond: Any? = backdropUrl ?: modeleFlou
         if (fond != null && !imageMasquee) {
             MoovieAsyncImage(
                 model = fond,
@@ -200,7 +206,7 @@ internal fun DetailsHero(
                             Modifier.fillMaxSize()
                         },
                     )
-                    .then(if (backdropUrl == null) Modifier.blur(48.dp) else Modifier),
+                    .then(if (backdropUrl == null) Modifier.flouComplementaire(48.dp) else Modifier),
             )
         }
 

@@ -85,7 +85,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import fr.moovie.tv.ui.theme.MoovieShape
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
@@ -166,6 +165,7 @@ import fr.moovie.tv.resources.details_source_via
 import fr.moovie.tv.resources.details_source_measuring
 import fr.moovie.tv.resources.details_source_quality_unknown
 import fr.moovie.tv.data.sources.hosterLabel
+import fr.moovie.tv.core.sources.usecase.UNKNOWN_HEIGHT
 import fr.moovie.tv.core.sources.usecase.orderedLinksFor
 import fr.moovie.tv.resources.details_catalogue_count
 import fr.moovie.tv.resources.details_source_count
@@ -182,9 +182,13 @@ import fr.moovie.tv.ui.components.LocalMoovieCardActive
 import fr.moovie.tv.ui.theme.MOOVIE_ACCENT
 import fr.moovie.tv.ui.theme.MOOVIE_RATING
 import fr.moovie.tv.ui.theme.MOOVIE_READY
+import fr.moovie.tv.ui.adaptive.LocalUiFlavor
+import fr.moovie.tv.ui.adaptive.UiFlavor
 import fr.moovie.tv.ui.adaptive.useBottomNav
 import fr.moovie.tv.ui.components.MoovieButton
 import fr.moovie.tv.ui.components.MoovieAsyncImage
+import fr.moovie.tv.ui.components.flouComplementaire
+import fr.moovie.tv.ui.components.rememberModeleFlou
 import fr.moovie.tv.ui.components.MoovieCard
 import fr.moovie.tv.ui.components.MoovieIconButton
 import fr.moovie.tv.ui.components.MoovieMarqueeText
@@ -220,6 +224,39 @@ import fr.moovie.tv.ui.theme.margePage
  * remettre le défilement à zéro sans attendre se ferait écraser juste après.
  */
 private const val SCROLL_SETTLE_MS = 120L
+
+/**
+ * Demande le focus sans lever d'exception : vrai si la cible l'a pris.
+ *
+ * Un `FocusRequester` posé sur un élément absent de la composition (onglet
+ * fermé, saison hors cadre dans sa rangée paresseuse) lève une exception ; on la
+ * traduit en « pas pris », pour enchaîner sur la cible suivante.
+ */
+private fun FocusRequester.tente(): Boolean = runCatching { requestFocus() }.isSuccess
+
+/**
+ * Bas depuis ce bloc vise [cible] plutôt que le voisin géométrique.
+ *
+ * Le bouton principal d'une fiche est large et posé au-dessus d'une rangée
+ * d'icônes : la recherche de focus native y prenait l'icône la plus proche de
+ * son centre — le cast — au lieu de descendre au contenu. Même remède que la
+ * descente de l'en-tête vers un rail (voir CLAUDE.md, « Header → content
+ * descent ») : on câble la descente à la main.
+ *
+ * Seulement à la télécommande ([actif]) : au doigt il n'y a pas de focus, et à
+ * la souris les flèches n'ont pas à changer de sens. Si [cible] échoue (rien à
+ * viser), la touche repart vers la recherche native.
+ */
+private fun Modifier.descenteExplicite(actif: Boolean, cible: () -> Boolean): Modifier =
+    if (!actif) {
+        this
+    } else {
+        onPreviewKeyEvent { event ->
+            event.type == KeyEventType.KeyDown &&
+                event.key == Key.DirectionDown &&
+                cible()
+        }
+    }
 
 /** Temps laissé à chaque ligne d'un synopsis d'épisode avant de passer à la suivante. */
 private const val SYNOPSIS_LINE_READ_MS = 2_600L
@@ -517,6 +554,18 @@ fun DetailsScreenContent(
     // aux épisodes.
     val compact = useBottomNav
     val resumeEpisodeFocus = remember { FocusRequester() }
+    // Cibles de repli du focus sur une série, hissées ici pour que l'arrivée sur
+    // la fiche puisse les viser. La saison affichée dans la rangée des saisons,
+    // puis le premier onglet : sans bouton « Lire » (saison annoncée, épisodes
+    // pas encore chargés), `primaryFocus` n'est posé nulle part et la demande
+    // échouait en silence, laissant le focus à la recherche native.
+    val saisonFocus = remember { FocusRequester() }
+    val ongletFocus = remember { FocusRequester() }
+    // Premier geste secondaire d'un film (« Sources ») : cible de la descente
+    // depuis « Lire », qui sinon tombait sur le cast, au centre de la rangée.
+    val sourcesFilmFocus = remember { FocusRequester() }
+    // La descente explicite depuis les actions ne vaut qu'à la télécommande.
+    val estTv = LocalUiFlavor.current == UiFlavor.TV
     // Il n'y a plus d'état de liste à hisser ici. La liste des épisodes était
     // une `LazyColumn`, où un épisode hors écran n'est pas composé du tout :
     // viser son `FocusRequester` supposait d'avoir défilé jusqu'à lui. Depuis
@@ -579,7 +628,8 @@ fun DetailsScreenContent(
         // Sur grand écran, le hero porte maintenant un bouton « Reprendre ·
         // S2E4 » : viser l'épisode dans la liste ferait passer le focus
         // par-dessus le hero à l'ouverture, pour arriver au même geste un cran
-        // plus loin. Au doigt, où il n'y a pas de hero, la visée reste utile.
+        // plus loin. Sur téléphone (`compact`), la visée se fait directement
+        // sur l'épisode.
         val wantsEpisode = compact && tv != null && tv.resumeEpisode > 0 &&
             selectedEpisode == null && !autoFocusDone
         if (wantsEpisode) {
@@ -596,7 +646,18 @@ fun DetailsScreenContent(
         if (state is DetailsState.Movie || state is DetailsState.Tv) {
             // La remontée est portée par `primaryModifier`, qui réagit à la
             // prise de focus — donc ici comme à chaque retour sur le bouton.
-            runCatching { primaryFocus.requestFocus() }
+            //
+            // Le bouton principal peut ne pas encore exister (épisodes en cours
+            // de chargement) ou ne jamais exister (saison annoncée, rien à lire).
+            // On le retente un moment, puis on se rabat sur la saison affichée
+            // et enfin sur le premier onglet : sur TV, un focus posé nulle part
+            // laisse la télécommande sans effet visible.
+            val replis = if (tv != null) listOf(saisonFocus, ongletFocus) else emptyList()
+            for (essai in 0 until 10) {
+                if (runCatching { primaryFocus.requestFocus() }.isSuccess) break
+                if (essai >= 4 && replis.any { runCatching { it.requestFocus() }.isSuccess }) break
+                delay(50)
+            }
 
             // Repli pour le cas où le bouton n'existe pas encore : la demande de
             // focus échoue alors en silence, et personne ne remonterait la page.
@@ -846,12 +907,14 @@ fun DetailsScreenContent(
         // derrière le reste de la page : deux fois la même chose, dont une
         // illisible. La maquette s'arrête au noir sous le hero, et elle a raison.
         if (!heroPleinCadre) {
-            backdrop?.let { url ->
+            // Miniature agrandie : `Modifier.blur` seul ne fait rien sous l'API 31,
+            // et ce fond s'affichait net sur la Mi Box.
+            rememberModeleFlou(backdrop)?.let { modele ->
                 MoovieAsyncImage(
-                    model = url,
+                    model = modele,
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize().blur(40.dp),
+                    modifier = Modifier.fillMaxSize().flouComplementaire(40.dp),
                 )
             }
         }
@@ -1101,6 +1164,7 @@ fun DetailsScreenContent(
                         pageScope.launch { pageScroll.animateScrollTo(hautDesOnglets) }
                     },
                     marge = margeHero,
+                    premierFocus = Modifier.focusRequester(ongletFocus),
                 )
             }
         }
@@ -1161,24 +1225,30 @@ fun DetailsScreenContent(
                                 // liseré, ce qui distingue mal l'action
                                 // principale de ses voisines. C'est le rose de
                                 // l'identité, pas une couleur inventée ici.
-                                modifier = primaryModifier.then(
-                                    run {
-                                        // Toute la colonne de gauche, comme le
-                                        // « S'ABONNER » de la maquette : c'est
-                                        // cette largeur — pas seulement sa
-                                        // couleur — qui le désigne comme
-                                        // l'action de la page.
-                                        //
-                                        // Borné quand même : sur une fenêtre
-                                        // très large, la colonne dépasse le
-                                        // demi-millier de points et un bouton
-                                        // de cette longueur ne se lit plus
-                                        // comme un bouton.
-                                        Modifier
-                                            .fillMaxWidth()
-                                            .widthIn(max = LARGEUR_MAX_BOUTON_PRINCIPAL)
-                                    },
-                                ),
+                                modifier = primaryModifier
+                                    // Bas : « Sources », la rangée juste dessous,
+                                    // par son premier bouton et non par le cast.
+                                    .descenteExplicite(estTv) {
+                                        sourcesFilmFocus.tente() || ongletFocus.tente()
+                                    }
+                                    .then(
+                                        run {
+                                            // Toute la colonne de gauche, comme le
+                                            // « S'ABONNER » de la maquette : c'est
+                                            // cette largeur — pas seulement sa
+                                            // couleur — qui le désigne comme
+                                            // l'action de la page.
+                                            //
+                                            // Borné quand même : sur une fenêtre
+                                            // très large, la colonne dépasse le
+                                            // demi-millier de points et un bouton
+                                            // de cette longueur ne se lit plus
+                                            // comme un bouton.
+                                            Modifier
+                                                .fillMaxWidth()
+                                                .widthIn(max = LARGEUR_MAX_BOUTON_PRINCIPAL)
+                                        },
+                                    ),
                                 // Le remplissage passe par le bouton lui-même :
                                 // peint à la main dans le modificateur, il
                                 // recouvrait le traitement de focus du thème et
@@ -1246,7 +1316,10 @@ fun DetailsScreenContent(
                     // un titre une fois qu'on a décidé de ne pas le lancer tout
                     // de suite.
                     val actionsSecondaires: @Composable () -> Unit = {
-                            MoovieButton(onClick = onOpenPanel) { Text(stringResource(Res.string.details_sources)) }
+                            MoovieButton(
+                                onClick = onOpenPanel,
+                                modifier = Modifier.focusRequester(sourcesFilmFocus),
+                            ) { Text(stringResource(Res.string.details_sources)) }
                             // Icône seule : la rangée est déjà pleine, et un
                             // téléviseur se reconnaît sans légende. N'apparaît que
                             // si une TV a répondu — voir onSendToTv.
@@ -1303,6 +1376,9 @@ fun DetailsScreenContent(
                         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                             boutonLire()
                             Row(
+                                // Bas depuis n'importe quel geste secondaire : le
+                                // premier onglet, sous le hero.
+                                modifier = Modifier.descenteExplicite(estTv) { ongletFocus.tente() },
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
@@ -1570,7 +1646,12 @@ fun DetailsScreenContent(
                         // sur la saison courante en TV comme en compact. Si elle n'est
                         // pas composée, la demande échoue en silence et le focus reste
                         // où le système l'a mis.
-                        val saisonCourante = remember { FocusRequester() }
+                        val saisonCourante = saisonFocus
+                        // Filtrée une fois par liste de saisons, pas à chaque
+                        // composition de la rangée.
+                        val saisonsVisibles = remember(s.details.seasons) {
+                            s.details.seasons.filter { it.seasonNumber > 0 }
+                        }
                         MoovieRail(seasonsState, firstFocus = saisonCourante) {
                             LazyRow(
                                 state = seasonsState,
@@ -1579,7 +1660,10 @@ fun DetailsScreenContent(
                                 // 48 dp de plus rognerait deux saisons.
                                 contentPadding = PaddingValues(horizontal = 4.dp),
                             ) {
-                                itemsIndexed(s.details.seasons.filter { it.seasonNumber > 0 }) { index, season ->
+                                itemsIndexed(
+                                    saisonsVisibles,
+                                    key = { _, season -> season.seasonNumber },
+                                ) { _, season ->
                                     val isCurrent = season.seasonNumber == s.season
                                     MoovieButton(
                                         onClick = { onSelectSeason(season.seasonNumber) },
@@ -1592,16 +1676,11 @@ fun DetailsScreenContent(
                                         // sinon on remonte des saisons pour se
                                         // retrouver au début d'une série qu'on suit.
                                         //
-                                        // Sur grand écran, le point d'entrée est
-                                        // désormais le bouton « Lire » du hero :
-                                        // `primaryModifier` porte un
-                                        // `FocusRequester` unique, qui ne peut pas
-                                        // être posé sur deux nœuds à la fois.
-                                        modifier = (if (isCurrent && compact) {
-                                            primaryModifier
-                                        } else {
-                                            Modifier
-                                        })
+                                        // Le point d'entrée est le bouton « Lire » du
+                                        // hero, qui porte `primaryModifier` : son
+                                        // `FocusRequester` unique ne peut pas être
+                                        // posé aussi sur la saison.
+                                        modifier = Modifier
                                             .then(
                                                 if (isCurrent) {
                                                     Modifier.focusRequester(saisonCourante)
@@ -1732,15 +1811,23 @@ fun DetailsScreenContent(
                                         // épisode par épisode sur une saison de
                                         // vingt-cinq était le seul chemin.
                                         Key.DirectionLeft ->
-                                            runCatching { primaryFocus.requestFocus() }.isSuccess
+                                            runCatching { primaryFocus.requestFocus() }.isSuccess ||
+                                                runCatching { saisonFocus.requestFocus() }.isSuccess
                                         // Remonter depuis le 1er épisode va sur
                                         // la saison *affichée*, pas sur S1 : la
                                         // recherche de focus native prend le
                                         // voisin le plus proche et renverrait au
                                         // début d'une série suivie depuis des
-                                        // saisons.
-                                        Key.DirectionUp -> index == 0 &&
-                                            runCatching { primaryFocus.requestFocus() }.isSuccess
+                                        // saisons. Hors compact, `primaryFocus`
+                                        // est sur le bouton « Lire » du hero :
+                                        // le viser sautait la rangée des saisons
+                                        // et les onglets. La saison affichée est
+                                        // donc la cible, partout ; le bouton
+                                        // principal n'est qu'un repli.
+                                        Key.DirectionUp -> index == 0 && (
+                                            runCatching { saisonFocus.requestFocus() }.isSuccess ||
+                                                runCatching { primaryFocus.requestFocus() }.isSuccess
+                                            )
                                         else -> false
                                     }
                                 },
@@ -1800,7 +1887,23 @@ fun DetailsScreenContent(
                             marge = margeHero,
                             enColonne = compact,
                             actions = {
-                                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                // Bas depuis « Reprendre » **ou** l'une des icônes
+                                // dessous : le contenu sous la rangée, pas le cast
+                                // que la recherche native trouvait sous le centre
+                                // du bouton. L'épisode à reprendre s'il est dans la
+                                // saison affichée, sinon la saison courante, sinon
+                                // le premier onglet (autre onglet ouvert, ou saison
+                                // hors cadre dans sa rangée). Les icônes restent
+                                // atteignables par Gauche/Droite entre elles, et
+                                // par Haut depuis les onglets.
+                                Column(
+                                    modifier = Modifier.descenteExplicite(estTv) {
+                                        (reprendreAffiche && resumeEpisodeFocus.tente()) ||
+                                            saisonFocus.tente() ||
+                                            ongletFocus.tente()
+                                    },
+                                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
                                     // Une saison annoncée n'a rien à lire :
                                     // le bouton disparaît plutôt que de
                                     // rester inerte, comme celui du
@@ -2137,15 +2240,15 @@ private fun SourcesSlideOver(
     // catalogues pendant que la lecture rapide suivait les définitions, si bien
     // que ce qui se lançait n'était pas ce qui figurait en tête — le classement
     // paraissait arbitraire parce qu'il y en avait deux.
-    val grouped = links.groupBy { it.language ?: "?" }
-        .mapValues { (lang, _) -> orderedLinksFor(links, preferred = lang, heights = heights) }
-    // La langue préférée d'abord, puis celles du réglage dans leur ordre de
-    // déclaration, puis tout ce que les catalogues auraient étiqueté autrement :
-    // une langue inédite apparaît ainsi sans qu'on ait touché à ce code.
-    val order = (listOf(preferred.name) + StreamLanguage.entries.map { it.name } + grouped.keys)
-        .distinct()
-    val sections = order.filter { grouped.containsKey(it) }.map { it to grouped.getValue(it) }
-    val prefMissing = links.isNotEmpty() && !grouped.containsKey(preferred.name)
+    //
+    // Calculé une fois par jeu de liens et de mesures : `statuses` et
+    // `qualities` changent à chaque verdict de sonde, et refaire le
+    // regroupement, le tri et la numérotation à chacune de ces recompositions
+    // ne servait à rien.
+    val panneau = remember(links, preferred, heights) { sectionsDuPanneau(links, preferred, heights) }
+    val sections = panneau.sections
+    val rangs = panneau.rangs
+    val prefMissing = links.isNotEmpty() && sections.none { it.first == preferred.name }
     val firstFocus = remember { FocusRequester() }
 
     // Focalise le 1er lecteur dès qu'une source arrive (le panneau s'ouvre vide).
@@ -2230,37 +2333,22 @@ private fun SourcesSlideOver(
                 contentPadding = PaddingValues(horizontal = 24.dp),
             ) {
                 sections.forEachIndexed { sectionIndex, (lang, sourcesInLang) ->
-                    item(key = "h_$lang") {
+                    item(key = "h_${lang ?: SANS_LANGUE_CLE}") {
                         Text(
-                            lang,
+                            lang ?: SANS_LANGUE,
                             style = MaterialTheme.typography.titleMedium,
                             color = MOOVIE_ACCENT,
                             modifier = Modifier.padding(top = if (sectionIndex == 0) 0.dp else 8.dp),
                         )
                     }
-                    // Numérote les liens que la ligne afficherait à l'identique.
-                    // Le regroupement porte sur ce qui est **visible** — hébergeur
-                    // et variante — et surtout pas sur le catalogue : celui-ci
-                    // n'apparaît plus dès qu'une qualité est mesurée, et deux
-                    // « Voe / 720p » de catalogues différents redevenaient alors
-                    // impossibles à départager.
-                    val ranks = sourcesInLang.groupingBy { it.hoster to it.variant }.eachCount()
-                    val seen = mutableMapOf<Pair<String, String?>, Int>()
-
                     itemsIndexed(sourcesInLang, key = { _, l -> l.url }) { linkIndex, link ->
-                        val id = link.hoster to link.variant
-                        // `merge` est une méthode par défaut de Java 8, absente du
-                        // commun. Deux lignes disent la même chose : le rang est le
-                        // nombre de fois qu'on a vu ce couple, celle-ci comprise.
-                        val rank = (seen[id] ?: 0) + 1
-                        seen[id] = rank
                         // La mesure part quand la ligne entre à l'écran : dans une
                         // LazyColumn, seules les lignes visibles sont composées, donc
                         // on ne résout pas trente liens pour en montrer six.
                         LaunchedEffect(link.url) { onRequestQuality(link) }
                         SourceRow(
                             link = link,
-                            rank = if ((ranks[id] ?: 1) > 1) rank else null,
+                            rank = rangs[link.url],
                             quality = qualities[link.url],
                             status = statuses[link.url] ?: LinkStatus.UNKNOWN,
                             resolving = link.url == resolvingUrl,
@@ -2282,6 +2370,76 @@ private fun SourcesSlideOver(
             }
         }
     }
+}
+
+/** Libellé de la section des liens qu'aucun catalogue n'a étiquetés. */
+private const val SANS_LANGUE = "?"
+
+/** Clé de son en-tête dans la liste : distincte de toute langue réelle. */
+private const val SANS_LANGUE_CLE = "\u0000sans-langue"
+
+/**
+ * Le contenu du panneau des sources : les sections par langue, dans l'ordre
+ * d'affichage (`null` = liens sans langue), et le rang affiché de chaque lien.
+ */
+private class PanneauSources(
+    val sections: List<Pair<String?, List<EmbedLink>>>,
+    /** Rang par URL, seulement pour les liens qui s'afficheraient à l'identique. */
+    val rangs: Map<String, Int>,
+)
+
+/**
+ * Regroupe, ordonne et numérote les liens du panneau, **hors composition**.
+ *
+ * Les liens sans langue ont leur propre section. Ils passaient auparavant sous
+ * une clé « ? » que [orderedLinksFor] filtrait ensuite par égalité de langue :
+ * `null` n'étant jamais égal à « ? », la section restait vide et ces liens
+ * n'apparaissaient nulle part. Ils sont triés ici par le même critère que
+ * [orderedLinksFor] sans confiance d'hébergeur (définition mesurée, l'inconnu
+ * au pivot, ordre des catalogues à égalité), le panneau n'en passant pas.
+ *
+ * Le rang numérote les liens que la ligne afficherait à l'identique. Le
+ * regroupement porte sur ce qui est **visible** (hébergeur et variante) et
+ * surtout pas sur le catalogue : celui-ci n'apparaît plus dès qu'une qualité est
+ * mesurée, et deux « Voe / 720p » de catalogues différents redevenaient alors
+ * impossibles à départager. Il était compté pendant la composition des lignes
+ * d'une `LazyColumn`, qui se composent dans le désordre et se recomposent à
+ * chaque mesure : « Voe 2 » devenait « Voe 3 », puis « Voe 7 ».
+ */
+private fun sectionsDuPanneau(
+    links: List<EmbedLink>,
+    preferred: StreamLanguage,
+    heights: Map<String, Int>,
+): PanneauSources {
+    val grouped: Map<String?, List<EmbedLink>> = links.groupBy { it.language }
+        .mapValues { (lang, groupe) ->
+            if (lang == null) {
+                groupe.sortedByDescending { heights[it.url] ?: UNKNOWN_HEIGHT }
+            } else {
+                orderedLinksFor(links, preferred = lang, heights = heights)
+            }
+        }
+    // La langue préférée d'abord, puis celles du réglage dans leur ordre de
+    // déclaration, puis tout ce que les catalogues auraient étiqueté autrement :
+    // une langue inédite apparaît ainsi sans qu'on ait touché à ce code. Les
+    // liens sans langue ferment la marche.
+    val order: List<String?> = (
+        listOf(preferred.name) + StreamLanguage.entries.map { it.name } +
+            grouped.keys.filterNotNull()
+        ).distinct() + listOf(null)
+    val sections = order.filter { grouped.containsKey(it) }.map { it to grouped.getValue(it) }
+    val rangs = HashMap<String, Int>()
+    for ((_, liens) in sections) {
+        val totaux = liens.groupingBy { it.hoster to it.variant }.eachCount()
+        val vus = HashMap<Pair<String, String?>, Int>()
+        for (lien in liens) {
+            val id = lien.hoster to lien.variant
+            val rang = (vus[id] ?: 0) + 1
+            vus[id] = rang
+            if ((totaux[id] ?: 1) > 1) rangs[lien.url] = rang
+        }
+    }
+    return PanneauSources(sections, rangs)
 }
 
 /** Pastilles de progression par provider (chargement / trouvé / vide / échec). */
@@ -2929,6 +3087,9 @@ private fun EpisodeDetail(
     hauteurHero: Dp = 400.dp,
 ) {
     val compact = useBottomNav
+    // Bas depuis « Lire » vise « Sources », pas le cast au centre de la rangée.
+    val estTv = LocalUiFlavor.current == UiFlavor.TV
+    val sourcesEpisodeFocus = remember { FocusRequester() }
     // La marge de page partagée. C'était le dernier écran à garder la sienne.
     val hPadDp = margePage()
     val hPad = Modifier.padding(horizontal = hPadDp)
@@ -2943,6 +3104,7 @@ private fun EpisodeDetail(
         MoovieButton(
             onClick = onPlay,
             modifier = primaryModifier
+                .descenteExplicite(estTv) { sourcesEpisodeFocus.tente() }
                 .fillMaxWidth()
                 .widthIn(max = LARGEUR_MAX_BOUTON_PRINCIPAL),
             remplissage = MOOVIE_ACCENT,
@@ -2981,7 +3143,10 @@ private fun EpisodeDetail(
     // Les gestes secondaires : ce qu'on fait de l'épisode une fois qu'on a
     // décidé de ne pas le lancer tout de suite.
     val actionsSecondairesEpisode: @Composable () -> Unit = {
-        MoovieButton(onClick = onOpenSources) { Text(stringResource(Res.string.details_sources)) }
+        MoovieButton(
+            onClick = onOpenSources,
+            modifier = Modifier.focusRequester(sourcesEpisodeFocus),
+        ) { Text(stringResource(Res.string.details_sources)) }
         // Même bouton que sur une fiche de film, et à la même place : c'est
         // depuis un épisode qu'on veut le plus souvent continuer sur la TV.
         onSendToTv?.let { send ->
@@ -3451,7 +3616,10 @@ private fun BoutonLireEpisode(
 @Composable
 private fun TrailerTab(ready: TrailerState.Ready, onPlay: () -> Unit, hPad: Modifier) {
     Column(modifier = hPad, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        MoovieCard(onClick = onPlay, modifier = Modifier.width(TRAILER_CARD_WIDTH)) {
+        MoovieCard(
+            onClick = onPlay,
+            modifier = Modifier.widthIn(max = TRAILER_CARD_WIDTH).fillMaxWidth(),
+        ) {
             Column {
                 Box {
                     MoovieAsyncImage(
@@ -3526,7 +3694,9 @@ private fun SimilarRow(
     hPad: Dp,
     onOpenTitle: (tmdbId: Int, isTv: Boolean) -> Unit,
 ) {
-    val proches = items.take(15)
+    // Dédoublonnés sur la clé de la rangée : TMDB peut renvoyer deux fois le
+    // même titre, et une clé en double fait planter la `LazyRow`.
+    val proches = items.distinctBy { it.mediaType to it.id }.take(15)
     if (proches.isEmpty()) return
     val etat = rememberLazyListState()
     MoovieRail(etat) {
@@ -3535,7 +3705,7 @@ private fun SimilarRow(
             horizontalArrangement = Arrangement.spacedBy(16.dp),
             contentPadding = PaddingValues(horizontal = hPad),
         ) {
-            items(proches) { item ->
+            items(proches, key = { "${it.mediaType}_${it.id}" }, contentType = { "titre" }) { item ->
                 // `mediaType` vient de TMDB et manque sur certaines entrées ;
                 // on retombe alors sur le type de la fiche d'où l'on part, qui
                 // est le bon dans l'immense majorité des cas — les
@@ -3599,7 +3769,13 @@ private fun CastRow(cast: List<CastMember>, hPad: Dp, onOpenPerson: (CastMember)
             horizontalArrangement = Arrangement.spacedBy(16.dp),
             contentPadding = PaddingValues(horizontal = hPad),
         ) {
-            items(members) { member ->
+            // Une même personne peut tenir deux rôles, et l'identifiant manque
+            // parfois (zéro) : le rang rend la clé unique dans tous les cas.
+            itemsIndexed(
+                members,
+                key = { index, member -> "${member.id}_$index" },
+                contentType = { _, _ -> "personne" },
+            ) { _, member ->
                 CastCard(member = member, onClick = { onOpenPerson(member) })
             }
         }

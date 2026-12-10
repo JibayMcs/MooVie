@@ -17,6 +17,10 @@ import fr.moovie.tv.core.watch.parseEpisodeKey
 import fr.moovie.tv.core.sources.port.SourceProvider
 import fr.moovie.tv.core.sources.usecase.UNKNOWN_HEIGHT
 import fr.moovie.tv.core.sources.usecase.nextLinkFor
+import fr.moovie.tv.core.sources.usecase.nextLinkPreferringLive
+import fr.moovie.tv.core.sources.usecase.LINK_ATTEMPT_TIMEOUT_MS
+import fr.moovie.tv.core.sources.usecase.isResolvedStreamFresh
+import kotlin.coroutines.cancellation.CancellationException
 import fr.moovie.tv.data.download.Download
 import fr.moovie.tv.data.download.DownloadRepository
 import fr.moovie.tv.data.download.DownloadQueue
@@ -212,16 +216,14 @@ class DetailsViewModel : ViewModel() {
 
             val outcome = runCatching {
                 qualitySlots.withPermit {
-                    val stream = ExtractorRegistry.resolve(link)
                     // Le même verdict que celui de la lecture rapide, et pour
                     // la même raison : une URL bien formée ne veut pas dire un
                     // flux servi. Le mesurer ici plutôt qu'après le choix, c'est
                     // toute la différence entre « voir » et « essayer ».
-                    if (stream == null || !isStreamPlayable(stream, playbackMinutes)) {
-                        null
-                    } else {
-                        stream to streamHeights(stream)
-                    }
+                    // Et par le même chemin : le flux jugé jouable ici est
+                    // retenu, la lecture rapide qui suit ne le re-résout pas.
+                    val stream = resolvePlayable(link, playbackMinutes)
+                    if (stream == null) null else stream to streamHeights(stream)
                 }
             }.getOrNull()
 
@@ -242,6 +244,62 @@ class DetailsViewModel : ViewModel() {
             applyMeasure(link.url, hauteurs, playable = true)
             runCatching { measureStore.put(link.url, hauteurs, playable = true) }
         }
+    }
+
+    /**
+     * Flux résolus **et sondés jouables**, par URL d'embed, avec leur date.
+     *
+     * Le panneau mesure un lien « OK », puis la lecture rapide le re-résolvait
+     * et le re-sondait quelques secondes plus tard : deux à quatre secondes de
+     * cascade pour retrouver ce qu'on venait d'apprendre. Gardé en mémoire
+     * seulement, et peu de temps (voir RESOLVED_STREAM_TTL_MS) : une URL de flux
+     * est signée et expire. Toujours lu et écrit depuis viewModelScope, donc
+     * depuis le fil principal.
+     */
+    private val resolvedStreams = mutableMapOf<String, Pair<PlayableStream, Long>>()
+
+    private fun freshResolved(url: String): PlayableStream? {
+        val (stream, at) = resolvedStreams[url] ?: return null
+        if (isResolvedStreamFresh(at, maintenantMs())) return stream
+        resolvedStreams.remove(url)
+        return null
+    }
+
+    private fun rememberResolved(url: String, stream: PlayableStream) {
+        val now = maintenantMs()
+        resolvedStreams.entries.removeAll { !isResolvedStreamFresh(it.value.second, now) }
+        resolvedStreams[url] = stream to now
+    }
+
+    /**
+     * Résout un lien puis sonde le flux obtenu, **dans la limite de
+     * [LINK_ATTEMPT_TIMEOUT_MS]** pour l'ensemble. Null si le lien n'a rien
+     * rendu de jouable, ou pas à temps.
+     *
+     * Le plafond est ce qui empêche un hébergeur muet de tenir la cascade des
+     * dizaines de secondes : chaque requête a son propre délai réseau, mais rien
+     * ne bornait leur enchaînement. Un flux frais déjà validé est resservi sans
+     * aucune requête.
+     *
+     * L'annulation n'est jamais avalée : un changement de titre annule la
+     * cascade, et la laisser continuer sur un lien du titre précédent est
+     * exactement ce que la garde de génération combat.
+     */
+    private suspend fun resolvePlayable(link: EmbedLink, expectedMinutes: Int?): PlayableStream? {
+        freshResolved(link.url)?.let { return it }
+        val stream = withTimeoutOrNull(LINK_ATTEMPT_TIMEOUT_MS) {
+            try {
+                ExtractorRegistry.resolve(link)
+                    ?.takeIf { it.url.isNotBlank() && isStreamPlayable(it, expectedMinutes) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                // Extracteur ou sonde en exception : lien non jouable, rien de plus.
+                null
+            }
+        } ?: return null
+        rememberResolved(link.url, stream)
+        return stream
     }
 
     /** Flux prêt à jouer (émis une fois qu'un extracteur a résolu un lien). */
@@ -827,7 +885,9 @@ class DetailsViewModel : ViewModel() {
     fun playbackSourceHeights(): Map<String, Int> = _heights.value
 
     /** URL d'embed que la sonde a vues mortes. */
-    fun playbackSourceDead(): Set<String> =
+    fun playbackSourceDead(): Set<String> = deadLinks()
+
+    private fun deadLinks(): Set<String> =
         _linkStatus.value.filterValues { it == LinkStatus.DEAD }.keys
 
     /**
@@ -1078,9 +1138,19 @@ class DetailsViewModel : ViewModel() {
             // enregistrer un provider tombé en panne (timeout, domaine mort)
             // figerait son absence dans le cache, et la fiche resterait amputée
             // pendant six heures alors qu'il est peut-être déjà revenu.
+            //
+            // Le catalogue en panne n'en est pas oublié pour autant : son échec
+            // est retenu, et deux échecs d'affilée le dispensent un temps de la
+            // couverture du cache (voir isProviderFailing). Sans cette dispense,
+            // un seul catalogue mort rendait le cache incomplet sur toutes les
+            // fiches, et chaque ouverture repayait son délai.
             val answered = active?.providers.orEmpty()
                 .filter { it.status == ProviderStatus.DONE || it.status == ProviderStatus.EMPTY }
                 .map { it.name }.toSet()
+            val failed = active?.providers.orEmpty()
+                .filter { it.status == ProviderStatus.FAILED }
+                .map { it.name }.toSet()
+            runCatching { sourceCache.recordProviderOutcomes(answered, failed) }
             sourceCache.put(cacheKey, active?.links.orEmpty(), answered)
         }
     }
@@ -1154,6 +1224,9 @@ class DetailsViewModel : ViewModel() {
             }
             val answered = outcomes.mapNotNull { it.first }.toSet()
             val links = outcomes.flatMap { it.second }.dedupeByUrl()
+            runCatching {
+                sourceCache.recordProviderOutcomes(answered, providers.map { it.name }.toSet() - answered)
+            }
 
             if (links.isNotEmpty()) sourceCache.put(key, links, answered)
         }
@@ -1188,6 +1261,9 @@ class DetailsViewModel : ViewModel() {
     fun retryAfterPlaybackFailure(): Boolean {
         val failed = playingLink ?: return false
         rejectedLinks += failed.url
+        // Le flux retenu pour ce lien vient de casser : ne plus le resservir,
+        // ni à la cascade ni à un choix manuel du même lien.
+        resolvedStreams.remove(failed.url)
         playingLink = null
         _resolved.value = null
         val active = _sources.value as? SourcesState.Active ?: return false
@@ -1321,12 +1397,15 @@ class DetailsViewModel : ViewModel() {
                     _quickPlay.value = QuickPlayState.Idle
                     return@launch
                 }
-                val next = nextLinkFor(
+                // Les liens que le panneau a vus morts passent en dernier :
+                // relégués, pas écartés, la sonde ayant des faux négatifs.
+                val next = nextLinkPreferringLive(
                     active.links,
                     preferred = lang,
                     excluded = tried,
                     heights = _heights.value,
                     trust = trustNow,
+                    dead = deadLinks(),
                 )
                 if (next != null) {
                     tried += next.url
@@ -1334,16 +1413,15 @@ class DetailsViewModel : ViewModel() {
                     // visible au lieu de laisser l'utilisateur devant un écran
                     // d'attente muet.
                     _quickPlay.value = QuickPlayState.Searching(hosterLabel(next), hoster = hosterLabel(next))
-                    val stream = runCatching { ExtractorRegistry.resolve(next) }.getOrNull()
-                    if (gen != resolveGen) return@launch // titre changé entre-temps
                     // Une URL extraite ne suffit pas : ces hébergeurs signent des
                     // liens à durée de vie courte et répondent 403 derrière. Sans
-                    // cette sonde, la cascade s'arrêtait sur un lien mort et le
-                    // lecteur s'ouvrait sur « lecture impossible ».
-                    if (stream != null && stream.url.isNotBlank() &&
-                        isStreamPlayable(stream, playbackMinutes)
-                    ) {
-                        if (gen != resolveGen) return@launch
+                    // la sonde que fait resolvePlayable, la cascade s'arrêtait sur
+                    // un lien mort et le lecteur s'ouvrait sur « lecture
+                    // impossible ». Plafonnée : un hébergeur muet cède la place
+                    // au suivant au lieu de tenir la cascade.
+                    val stream = resolvePlayable(next, playbackMinutes)
+                    if (gen != resolveGen) return@launch // titre changé entre-temps
+                    if (stream != null) {
                         registerUnlessCast(pendingMeta)
                         playingLink = next
                         // Ce qui vient de jouer ici rejouera probablement.
@@ -1420,14 +1498,14 @@ class DetailsViewModel : ViewModel() {
         _resolving.value = link.url
         val gen = ++resolveGen
         viewModelScope.launch {
-            val stream = runCatching { ExtractorRegistry.resolve(link) }.getOrNull()
-                // Une URL bien formée ne veut pas dire un flux servi. Vidzy rend
-                // par exemple une playlist signée que son CDN refuse ensuite en
-                // 403 : le lecteur s'ouvrait, échouait, et renvoyait aussitôt sur
-                // la fiche sans rien expliquer. La lecture rapide faisait déjà
-                // cette vérification, le choix manuel non — d'où un comportement
-                // différent selon le chemin emprunté pour la même source.
-                ?.takeIf { runCatching { isStreamPlayable(it, playbackMinutes) }.getOrDefault(false) }
+            // Une URL bien formée ne veut pas dire un flux servi. Vidzy rend
+            // par exemple une playlist signée que son CDN refuse ensuite en
+            // 403 : le lecteur s'ouvrait, échouait, et renvoyait aussitôt sur
+            // la fiche sans rien expliquer. La lecture rapide faisait déjà
+            // cette vérification, le choix manuel non, d'où un comportement
+            // différent selon le chemin emprunté pour la même source. Même
+            // plafond de temps, et même flux resservi s'il vient d'être validé.
+            val stream = resolvePlayable(link, playbackMinutes)
             // Titre changé pendant la résolution, ou autre source choisie entre
             // temps : ni le flux ni l'indicateur ne concernent plus l'écran —
             // c'est la résolution la plus récente qui les porte.
@@ -1465,7 +1543,16 @@ class DetailsViewModel : ViewModel() {
         _resolveError.value = null
         _resolving.value = link.url
         viewModelScope.launch {
-            val stream = runCatching { ExtractorRegistry.resolve(link) }.getOrNull()
+            // L'annulation n'est pas un échec de résolution : elle remonte, au
+            // lieu d'être prise pour « aucune source » et affichée comme telle.
+            val stream = try {
+                ExtractorRegistry.resolve(link)
+            } catch (annulation: CancellationException) {
+                _resolving.value = null
+                throw annulation
+            } catch (_: Exception) {
+                null
+            }
             _resolving.value = null
             if (stream == null) {
                 _resolveError.value = getString(Res.string.details_resolve_error, hosterLabel(link))
@@ -1545,7 +1632,16 @@ class DetailsViewModel : ViewModel() {
         _downloadSearching.value = true
         viewModelScope.launch {
             val lang = settings.streamLanguage.first().name
-            val retenu = runCatching { bestDownloadCandidate(active.links, lang, minutes) }.getOrNull()
+            // Même règle que [download] : une annulation remonte, elle ne se
+            // déguise pas en « aucune source jouable ».
+            val retenu = try {
+                bestDownloadCandidate(active.links, lang, minutes)
+            } catch (annulation: CancellationException) {
+                _downloadSearching.value = false
+                throw annulation
+            } catch (_: Exception) {
+                null
+            }
             _downloadSearching.value = false
             if (retenu == null) {
                 // Aucune source jouable : on le dit, plutôt que de laisser la
@@ -1604,15 +1700,29 @@ class DetailsViewModel : ViewModel() {
         var best: Triple<EmbedLink, PlayableStream, Int>? = null
         repeat(MAX_TRIES_PER_EPISODE) {
             if ((best?.third ?: 0) >= ENOUGH_HEIGHT) return@repeat
-            val next = nextLinkFor(links, preferred = lang, excluded = tried, heights = _heights.value)
-                ?: return@repeat
+            val next = nextLinkPreferringLive(
+                links,
+                preferred = lang,
+                excluded = tried,
+                heights = _heights.value,
+                dead = deadLinks(),
+            ) ?: return@repeat
             tried += next.url
-            val stream = runCatching { ExtractorRegistry.resolve(next) }.getOrNull()
-            // Le même verdict que le lecteur, durée comprise.
-            if (stream == null || stream.url.isBlank() || !isStreamPlayable(stream, expectedMinutes)) {
-                return@repeat
-            }
-            val hauteur = streamHeights(stream).firstOrNull() ?: UNKNOWN_HEIGHT
+            // Le même verdict que le lecteur, durée comprise, et le même plafond.
+            val stream = resolvePlayable(next, expectedMinutes) ?: return@repeat
+            // Définition déjà mesurée par le panneau : pas besoin de relire le
+            // master. Sinon, lue sous le même plafond que la résolution.
+            val hauteur = _heights.value[next.url]
+                ?: withTimeoutOrNull(LINK_ATTEMPT_TIMEOUT_MS) {
+                    try {
+                        streamHeights(stream).firstOrNull()
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Throwable) {
+                        null
+                    }
+                }
+                ?: UNKNOWN_HEIGHT
             if (hauteur > (best?.third ?: -1)) best = Triple(next, stream, hauteur)
         }
         return best?.let { it.first to it.second }
@@ -1747,6 +1857,9 @@ class DetailsViewModel : ViewModel() {
             }.awaitAll()
         }
         val answered = outcomes.mapNotNull { it.first }.toSet()
+        runCatching {
+            sourceCache.recordProviderOutcomes(answered, providers.map { it.name }.toSet() - answered)
+        }
         val links = outcomes.flatMap { it.second }.let(::keepSupportedHosters).dedupeByUrl()
         if (links.isNotEmpty()) sourceCache.put(key, links, answered)
         return links

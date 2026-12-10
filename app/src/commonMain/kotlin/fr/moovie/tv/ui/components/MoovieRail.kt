@@ -96,14 +96,18 @@ fun Modifier.scrollAsWholeBlock(): Modifier {
  *
  * La bascule se fait sur la **transition** « la rangée n'avait pas le focus →
  * elle l'a » : se déplacer de carte en carte à l'intérieur ne la déclenche donc
- * jamais, sans quoi on serait cloué sur la première.
+ * jamais, sans quoi on serait cloué sur la première. Elle ne se déclenche pas
+ * non plus pendant une restauration de [MoovieFocusMemory].
  */
 @Composable
 private fun rememberRailEntryFocus(firstFocus: FocusRequester?): Modifier {
     if (firstFocus == null) return Modifier
     var hadFocus by remember { mutableStateOf(false) }
+    val focusMemory = LocalMoovieFocusMemory.current
     return Modifier.onFocusChanged { state ->
-        if (state.hasFocus && !hadFocus) {
+        // Une carte qui retrouve le focus à la fermeture d'un menu n'est pas une
+        // entrée dans la rangée : la rediriger annulerait la restauration.
+        if (state.hasFocus && !hadFocus && !focusMemory.isRestoring) {
             // Peut échouer si la première carte n'est pas encore attachée
             // (rangée recyclée par la liste) : dans ce cas on laisse le focus
             // où le système l'a mis plutôt que de le perdre.

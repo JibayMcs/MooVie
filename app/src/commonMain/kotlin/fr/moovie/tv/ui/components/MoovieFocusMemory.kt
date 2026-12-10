@@ -2,6 +2,9 @@ package fr.moovie.tv.ui.components
 
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.focus.FocusRequester
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.TimeMark
+import kotlin.time.TimeSource
 
 /**
  * Se souvient de la carte qui a ouvert un menu contextuel, pour lui rendre le
@@ -21,6 +24,9 @@ class MoovieFocusMemory {
 
     private var pending: FocusRequester? = null
 
+    /** Instant de la dernière restauration, pour [isRestoring]. */
+    private var restoredAt: TimeMark? = null
+
     /** Appelé par la carte au moment d'ouvrir son menu. */
     fun capture(requester: FocusRequester) {
         pending = requester
@@ -34,7 +40,26 @@ class MoovieFocusMemory {
     fun restore() {
         val requester = pending ?: return
         pending = null
+        restoredAt = TimeSource.Monotonic.markNow()
         runCatching { requester.requestFocus() }
+    }
+
+    /**
+     * Vrai juste après un [restore]. Les rangées s'en servent pour ne pas
+     * renvoyer le focus sur leur première carte : la rangée avait perdu le focus
+     * pendant le menu, et la carte rendue compte pour elle comme une entrée
+     * depuis l'extérieur. Sans ce garde-fou, on revenait bien sur la 4e carte,
+     * aussitôt redirigée vers la 1re.
+     *
+     * Une fenêtre de temps plutôt qu'un drapeau levé pendant `requestFocus` :
+     * Compose peut notifier `onFocusChanged` après le retour de l'appel, et la
+     * fermeture de la popup rend le focus à la fenêtre de façon asynchrone.
+     */
+    val isRestoring: Boolean
+        get() = restoredAt?.let { it.elapsedNow() < RESTORE_WINDOW } ?: false
+
+    private companion object {
+        val RESTORE_WINDOW = 600.milliseconds
     }
 }
 

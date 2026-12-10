@@ -1,6 +1,6 @@
 package fr.moovie.tv.ui.profile
 
-import fr.moovie.tv.shared.maintenantMs
+import fr.moovie.tv.data.sync.MoovieClock
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -152,7 +152,7 @@ fun ProfileGate(onPicked: (String) -> Unit) {
                     val edit = editing!!
                     scope.launch {
                         if (edit.profileId == null) {
-                            repo.create(name, maintenantMs())
+                            repo.create(name, MoovieClock.now())
                         } else {
                             repo.rename(edit.profileId, name)
                         }

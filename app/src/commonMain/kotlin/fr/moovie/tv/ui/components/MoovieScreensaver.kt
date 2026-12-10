@@ -17,7 +17,6 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import fr.moovie.tv.ui.theme.MoovieShape
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -117,13 +116,15 @@ fun MoovieScreensaver(
             }
         }
 
-        // Fond : la même affiche, floutée et assombrie.
-        if (posterUrl != null) {
+        // Fond : la même affiche, floutée et assombrie. Floutée par une
+        // miniature agrandie : `Modifier.blur` seul ne fait rien sous l'API 31.
+        val fondFlou = rememberModeleFlou(posterUrl)
+        if (fondFlou != null) {
             AsyncImage(
-                model = posterUrl,
+                model = fondFlou,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize().blur(32.dp),
+                modifier = Modifier.fillMaxSize().flouComplementaire(32.dp),
             )
         }
         // Voile volontairement partiel : à 85 % de noir le fond flouté devenait

@@ -96,6 +96,7 @@ import fr.moovie.tv.ui.theme.MOOVIE_ACCENT
 import fr.moovie.tv.ui.theme.MOOVIE_ORANGE
 import fr.moovie.tv.ui.components.MoovieButton
 import fr.moovie.tv.ui.components.LocalMoovieCardActive
+import fr.moovie.tv.ui.components.LocalMoovieFocusMemory
 import fr.moovie.tv.ui.components.MoovieAsyncImage
 import fr.moovie.tv.ui.components.MoovieCard
 import fr.moovie.tv.ui.components.MoovieIconButton
@@ -183,6 +184,9 @@ fun SearchScreenContent(
     showBackButton: Boolean = false,
 ) {
     var menuFor by remember { mutableStateOf<TmdbItem?>(null) }
+    // La carte a noté où rendre le focus en ouvrant le menu : sans `restore()`,
+    // il repartait en haut de l'écran et la valeur en attente restait périmée.
+    val focusMemory = LocalMoovieFocusMemory.current
     val fieldFocus = remember { FocusRequester() }
     val firstResultFocus = remember { FocusRequester() }
 
@@ -192,7 +196,7 @@ fun SearchScreenContent(
         val key = if (item.isTv) "tv:${item.id}" else "movie:${item.id}"
         val inList = key in watchlistKeys
         val action = remember { FocusRequester() }
-        Dialog(onDismissRequest = { menuFor = null }) {
+        Dialog(onDismissRequest = { menuFor = null; focusMemory.restore() }) {
             Column(
                 modifier = Modifier
                     .clip(MoovieShape)
@@ -205,6 +209,7 @@ fun SearchScreenContent(
                     onClick = {
                         if (inList) onRemoveFromWatchlist(key) else onAddToWatchlist(item)
                         menuFor = null
+                        focusMemory.restore()
                     },
                     modifier = Modifier.fillMaxWidth().focusRequester(action),
                     selected = inList,

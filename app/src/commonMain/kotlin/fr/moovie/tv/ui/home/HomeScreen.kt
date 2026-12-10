@@ -163,6 +163,9 @@ import fr.moovie.tv.ui.components.MoovieTopNav
 import fr.moovie.tv.ui.components.MoovieNavItem
 import fr.moovie.tv.ui.components.MoovieNavSpacer
 import fr.moovie.tv.ui.adaptive.LocalWindowHeight
+import fr.moovie.tv.ui.adaptive.LocalUiFlavor
+import fr.moovie.tv.ui.adaptive.UiFlavor
+import androidx.compose.runtime.withFrameNanos
 import fr.moovie.tv.ui.components.HAUTEUR_NAV
 import androidx.compose.foundation.layout.BoxWithConstraints
 import fr.moovie.tv.ui.components.MooviePosterCard
@@ -270,13 +273,71 @@ fun HomeScreenContent(
     // l'on dessine, pas ici.
     val featuredProvider: () -> HeroTarget? = remember(fallback) { { heroTarget.value ?: fallback } }
 
+    // Premier créneau qui a une carte à focaliser : c'est lui qui porte
+    // `firstContentFocus`, pour la descente depuis la barre comme pour le
+    // focus initial. Un créneau vide en tête n'attacherait la cible à rien.
+    val indexCible = remember(slots, resume, watchlist) {
+        indexPremiereRangeeNonVide(slots, resume.isEmpty(), watchlist.isEmpty())
+    }
+
+    // **Focus initial, sur téléviseur seulement.**
+    //
+    // Au lancement aucune carte n'avait le focus : il fallait une flèche pour
+    // voir une sélection. On pose donc le focus sur la première carte de la
+    // première rangée non vide, une fois par arrivée sur l'accueil (cet état
+    // est neuf à chaque composition : lancement, retour d'une fiche, choix
+    // d'un profil). Jamais pendant la composition : dans un effet, après une
+    // image, quand le nœud est attaché. Les règles sont dans
+    // `FocusInitialAccueil`.
+    val estTv = LocalUiFlavor.current == UiFlavor.TV
+    val focusInitial = remember { FocusInitialAccueil() }
+    // Écrit par `onFocusChanged` de la racine, lu seulement dans l'effet :
+    // un simple porteur, pas un état qui recomposerait l'écran.
+    val accueilALeFocus = remember { booleanArrayOf(false) }
+    LaunchedEffect(estTv, indexCible) {
+        if (!estTv || indexCible == null) return@LaunchedEffect
+        var demande = false
+        repeat(ESSAIS_FOCUS_INITIAL) {
+            // Une image d'abord : la rangée vient d'entrer dans la liste
+            // paresseuse et son `focusRequester` n'est pas encore attaché.
+            withFrameNanos { }
+            // La demande précédente a pris : c'est fini. Vérifié sur l'état
+            // réel du focus plutôt que sur l'absence d'exception, une demande
+            // pouvant échouer sans rien lever.
+            if (demande && accueilALeFocus[0]) {
+                focusInitial.marquerPose()
+                return@LaunchedEffect
+            }
+            val demander = focusInitial.doitDemander(
+                estTv = true,
+                cibleDisponible = true,
+                accueilALeFocus = accueilALeFocus[0],
+                restaurationEnCours = focusMemory.isRestoring,
+            )
+            if (focusInitial.termine) return@LaunchedEffect
+            if (demander) {
+                // La rangée tient déjà sous le héros : la caler en haut
+                // ferait disparaître le héros dès le lancement.
+                caleur.ignorerUnInstant()
+                demande = runCatching { firstContentFocus.requestFocus() }.isSuccess
+            }
+        }
+    }
+
     // Abonnement unique de l'écran : les trois sortes de cartes y puisent
     // leur pastille « hors ligne » sans que les rangées aient à la convoyer.
     // La boîte du héros, barre comprise : c'est elle que l'image et le voile
     // doivent couvrir. Le dégradé la reçoit en fraction de la page parce qu'un
     // `Brush` ne connaît que des fractions de la surface qu'il peint.
     ProvideTitleDownloads {
-    BoxWithConstraints(modifier = Modifier.fillMaxSize().background(MOOVIE_BG)) {
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MOOVIE_BG)
+            // Pour le focus initial : savoir si quelque chose de l'accueil a
+            // déjà le focus, auquel cas on ne le vole pas.
+            .onFocusChanged { accueilALeFocus[0] = it.hasFocus },
+    ) {
         // **La place réellement offerte, pas la fenêtre.**
         //
         // `LocalWindowHeight` mesure la fenêtre entière, bandeau de mise à jour
@@ -656,10 +717,11 @@ fun HomeScreenContent(
                         }
                     }
                     itemsIndexed(slots, key = { _, slot -> slot.id }) { index, slot ->
-                        // La cible de descente depuis l'en-tête est toujours le
-                        // premier créneau affiché, quel qu'il soit : la 1re carte
-                        // est hors du faisceau vertical du D-pad.
-                        val entry = if (index == 0) firstContentFocus else null
+                        // La cible de descente depuis l'en-tête (et du focus
+                        // initial) est le premier créneau qui a une carte : la
+                        // 1re carte est hors du faisceau vertical du D-pad, et
+                        // un créneau vide n'attacherait la cible à rien.
+                        val entry = if (index == indexCible) firstContentFocus else null
                         // **L'indice de la liste, pas celui du créneau.** Le
                         // héros occupe désormais l'élément 0 : sans ce décalage,
                         // prendre la première rangée en visée recalait la liste
@@ -739,6 +801,16 @@ private fun cleDe(item: TmdbItem): String = (if (item.isTv) "tv:" else "movie:")
 
 /** Délai d'anti-rebond de la cible du héros (voir `heroTarget`). */
 private const val DELAI_HEROS_MS = 250L
+
+/** Durée pendant laquelle le focus initial ne recale pas la liste (voir `CaleurRangee`). */
+private const val FENETRE_SANS_CALAGE_MS = 300L
+
+/**
+ * Nombre d'images pendant lesquelles le focus initial réessaie. La rangée
+ * cible est un élément de liste paresseuse : elle peut n'être attachée qu'une
+ * ou deux images après l'arrivée des données.
+ */
+private const val ESSAIS_FOCUS_INITIAL = 10
 
 /**
  * Image de fond du héros et ses dégradés, **dans** l'élément héros de la liste :
@@ -895,7 +967,26 @@ private class CaleurRangee(
 ) {
     private var job: Job? = null
 
+    /** Voir [ignorerUnInstant]. */
+    private var ignoreDepuis: kotlin.time.TimeMark? = null
+
+    /**
+     * Ignore les demandes de calage pendant un court instant.
+     *
+     * Sert au focus initial de l'accueil : la première rangée tient déjà sous
+     * le héros, et la caler en haut ferait disparaître le héros dès le
+     * lancement, sans que personne n'ait rien demandé. Une fenêtre de temps
+     * plutôt qu'un drapeau consommé par le prochain appel : si la prise de
+     * focus ne notifiait rien, le drapeau resterait levé et avalerait le
+     * premier vrai déplacement de l'utilisateur.
+     */
+    fun ignorerUnInstant() {
+        ignoreDepuis = kotlin.time.TimeSource.Monotonic.markNow()
+    }
+
     fun caler(index: Int, delaiMs: Long) {
+        val ignore = ignoreDepuis
+        if (ignore != null && ignore.elapsedNow().inWholeMilliseconds < FENETRE_SANS_CALAGE_MS) return
         job?.cancel()
         job = scope.launch {
             if (delaiMs > 0) delay(delaiMs)
