@@ -1,5 +1,11 @@
 package fr.moovie.tv.data.sync
 
+import fr.moovie.tv.shared.chiffrerAesGcm
+import fr.moovie.tv.shared.dechiffrerAesGcm
+import fr.moovie.tv.shared.deriverCleAes
+import fr.moovie.tv.shared.octetsAleatoires
+import kotlin.io.encoding.Base64
+import kotlin.io.encoding.ExperimentalEncodingApi
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -7,6 +13,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
+@OptIn(ExperimentalEncodingApi::class)
 class EncryptedSyncStoreTest {
 
     /** Dépôt en mémoire : on inspecte ce qui est *réellement* écrit. */
@@ -69,8 +76,9 @@ class EncryptedSyncStoreTest {
 
     /**
      * Deux écritures du même contenu ne doivent pas produire le même chiffré :
-     * sel et vecteur d'initialisation sont tirés à chaque fois. Sinon on
-     * révélerait qu'il ne s'est rien passé entre deux synchros.
+     * le sel est désormais fixe par appareil, mais le vecteur d'initialisation
+     * est tiré à chaque fois. Sinon on révélerait qu'il ne s'est rien passé
+     * entre deux synchros.
      */
     @Test
     fun `deux ecritures identiques donnent deux chiffres differents`() = runTest {
@@ -93,5 +101,85 @@ class EncryptedSyncStoreTest {
         encrypted.write("moovie-sync-pc.json", plain)
 
         assertEquals(listOf("moovie-sync-pc.json"), encrypted.list().map { it.name })
+    }
+
+    /**
+     * **Les fichiers déjà sur le dépôt restent lisibles.** L'ancienne version
+     * tirait un sel neuf à chaque écriture ; le fichier est reconstruit ici
+     * exactement comme elle l'écrivait (`MOOVIE-ENC1:` + base64 de
+     * `sel || iv || chiffré || tag`, PBKDF2 à 210 000 itérations).
+     */
+    @Test
+    fun `un fichier chiffre a l ancien format se relit`() = runTest {
+        val store = MemoryStore()
+        val phrase = "ancien format"
+        val salt = octetsAleatoires(16)
+        val key = deriverCleAes(phrase, salt, 210_000, 256)
+        store.files["vieux.json"] =
+            "MOOVIE-ENC1:" + Base64.encode(salt + chiffrerAesGcm(key, plain.encodeToByteArray()))
+
+        assertEquals(plain, EncryptedSyncStore(store, phrase).read("vieux.json"))
+    }
+
+    /**
+     * Et l'inverse : ce qu'on écrit maintenant garde l'enveloppe d'avant, sel
+     * de l'appareil en tête. Un appareil resté sur l'ancienne version, qui lit
+     * le sel dans le fichier, le relit sans rien savoir du changement.
+     */
+    @Test
+    fun `l enveloppe ecrite reste sel iv corps`() = runTest {
+        val store = MemoryStore()
+        val phrase = "enveloppe"
+        val salt = ByteArray(16) { it.toByte() }
+
+        EncryptedSyncStore(store, phrase, writeSalt = { salt }).write("f.json", plain)
+
+        val blob = Base64.decode(store.files.getValue("f.json").removePrefix("MOOVIE-ENC1:"))
+        assertTrue(blob.copyOfRange(0, 16).contentEquals(salt))
+        val key = deriverCleAes(phrase, salt, 210_000, 256)
+        assertEquals(plain, dechiffrerAesGcm(key, blob.copyOfRange(16, blob.size)).decodeToString())
+    }
+
+    /**
+     * **Une seule dérivation par appareil, pas une par écriture.** C'est tout
+     * l'objet du sel persistant : avant lui, chaque publication refaisait
+     * PBKDF2, et la TV gelait à chaque fin de lecture.
+     */
+    @Test
+    fun `ecrire plusieurs fois ne derive la cle qu une fois`() = runTest {
+        EncryptedSyncStore.clearKeyCache()
+        val store = MemoryStore()
+        var derivations = 0
+        val salt = octetsAleatoires(16)
+        val encrypted = EncryptedSyncStore(
+            store,
+            "compteur de derivations",
+            writeSalt = { salt },
+            derive = { p, s, i, b -> derivations++; deriverCleAes(p, s, i, b) },
+        )
+
+        repeat(5) { encrypted.write("moi.json", plain) }
+        assertEquals(1, derivations)
+
+        // Relire son propre fichier retombe aussi sur la clé en cache.
+        assertEquals(plain, encrypted.read("moi.json"))
+        assertEquals(1, derivations)
+    }
+
+    /** Le cache ne grossit plus sans limite, un fichier à sel aléatoire après l'autre. */
+    @Test
+    fun `le cache de cles est borne`() = runTest {
+        EncryptedSyncStore.clearKeyCache()
+        val store = MemoryStore()
+        // Dérivation factice : seule la taille du cache est en jeu, pas PBKDF2.
+        val fake: suspend (String, ByteArray, Int, Int) -> ByteArray = { _, s, _, _ -> s + s }
+
+        repeat(EncryptedSyncStore.MAX_KEYS + 10) {
+            EncryptedSyncStore(store, "borne", writeSalt = { octetsAleatoires(16) }, derive = fake)
+                .write("f$it.json", plain)
+        }
+
+        assertEquals(EncryptedSyncStore.MAX_KEYS, EncryptedSyncStore.cachedKeyCount())
+        EncryptedSyncStore.clearKeyCache()
     }
 }

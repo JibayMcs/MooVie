@@ -13,7 +13,7 @@ import kotlinx.coroutines.flow.map
  *
  * ### Pourquoi si court
  *
- * Le modèle du genre (la page « Suggestion » de Movix) en pose six, dont une à
+ * Les questionnaires du genre en posent souvent six, dont une à
  * dix-huit choix. À la télécommande c'est un formulaire, et on abandonne avant
  * la fin. Trois questions tiennent en trois appuis, et c'est déjà assez pour
  * orienter une page.
@@ -137,7 +137,7 @@ fun moodOption(id: String): MoodOption? = MOOD_OPTIONS.firstOrNull { it.id == id
  *
  * Les genres de l'humeur, eux, restent **réunis et non croisés** : « sous
  * tension » veut dire thriller ou policier, pas thriller ET policier.
- * L'intersection est le piège dans lequel tombe la page de Movix — trois genres
+ * L'intersection est le piège des questionnaires de suggestion : trois genres
  * exigés ensemble ne rendent presque rien, et il faut enchaîner des replis
  * jusqu'à servir autre chose que ce qui était demandé.
  */

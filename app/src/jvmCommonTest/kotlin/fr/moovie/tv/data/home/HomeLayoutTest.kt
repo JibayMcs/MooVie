@@ -1,7 +1,9 @@
 package fr.moovie.tv.data.home
 
+import kotlinx.serialization.json.Json
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class HomeLayoutTest {
@@ -110,31 +112,93 @@ class HomeLayoutTest {
      */
     @Test
     fun `la fusion garde les genres propres a l'appareil`() {
-        val current = insertHomeEntry(defaultHomeLayout, genre(16))
-        val incoming = listOf(HomeLayoutEntry(HomeRowKind.TOP_MOVIES), genre(28))
+        val current = HomeLayoutState(insertHomeEntry(defaultHomeLayout, genre(16)))
+        val incoming = HomeLayoutState(listOf(HomeLayoutEntry(HomeRowKind.TOP_MOVIES), genre(28)), updatedAt = 10)
 
-        val merged = mergeHomeLayouts(current, incoming)
+        val merged = mergeHomeLayouts(current, incoming).entries
 
         assertEquals("TOP_MOVIES", merged.first().id)
         assertTrue(merged.any { it.id == "GENRE:movie:28" })
         assertTrue(merged.any { it.id == "GENRE:movie:16" })
     }
 
-    /** L'ordre, lui, ne se fusionne pas : celui du fichier l'emporte. */
+    private val topFirst = listOf(HomeLayoutEntry(HomeRowKind.TOP_MOVIES), HomeLayoutEntry(HomeRowKind.RESUME))
+    private val resumeFirst = listOf(HomeLayoutEntry(HomeRowKind.RESUME), HomeLayoutEntry(HomeRowKind.TOP_MOVIES))
+
+    /** L'ordre ne se fusionne pas : le plus récemment modifié l'emporte. */
     @Test
-    fun `la fusion reprend l'ordre du fichier`() {
-        val current = listOf(
-            HomeLayoutEntry(HomeRowKind.TOP_MOVIES),
-            HomeLayoutEntry(HomeRowKind.RESUME),
-        )
-        val incoming = listOf(
-            HomeLayoutEntry(HomeRowKind.RESUME),
-            HomeLayoutEntry(HomeRowKind.TOP_MOVIES),
+    fun `la fusion reprend l'ordre du fichier s'il est plus recent`() {
+        val merged = mergeHomeLayouts(
+            HomeLayoutState(topFirst, updatedAt = 100),
+            HomeLayoutState(resumeFirst, updatedAt = 200),
         )
 
-        val merged = mergeHomeLayouts(current, incoming)
+        assertEquals(listOf("RESUME", "TOP_MOVIES"), ids(merged.entries).take(2))
+        assertEquals(200, merged.updatedAt)
+    }
 
-        assertEquals(listOf("RESUME", "TOP_MOVIES"), ids(merged).take(2))
+    /** Le défaut d'origine : l'ordre distant s'imposait à chaque synchro. */
+    @Test
+    fun `l'ordre local plus recent est preserve`() {
+        val merged = mergeHomeLayouts(
+            HomeLayoutState(topFirst, updatedAt = 300),
+            HomeLayoutState(resumeFirst, updatedAt = 200),
+        )
+
+        assertEquals(listOf("TOP_MOVIES", "RESUME"), ids(merged.entries).take(2))
+        assertEquals(300, merged.updatedAt)
+    }
+
+    /** Égalité, typiquement deux données d'avant : l'appareil garde son ordre. */
+    @Test
+    fun `a egalite l'ordre local est garde`() {
+        val merged = mergeHomeLayouts(HomeLayoutState(topFirst), HomeLayoutState(resumeFirst))
+
+        assertEquals(listOf("TOP_MOVIES", "RESUME"), ids(merged.entries).take(2))
+    }
+
+    /** La visibilité suit l'ordre : elle vient de la disposition la plus récente. */
+    @Test
+    fun `une rangee masquee plus recemment reste masquee`() {
+        val hidden = defaultHomeLayout.map { if (it.kind == HomeRowKind.TRENDING_TV) it.copy(visible = false) else it }
+
+        val merged = mergeHomeLayouts(
+            HomeLayoutState(hidden, updatedAt = 300),
+            HomeLayoutState(defaultHomeLayout, updatedAt = 200),
+        )
+
+        assertFalse(merged.entries.first { it.kind == HomeRowKind.TRENDING_TV }.visible)
+    }
+
+    /**
+     * Une rangée d'une version plus récente ne doit pas faire rejeter tout le
+     * fichier : elle est ignorée, et le reste se lit.
+     */
+    @Test
+    fun `une rangee inconnue est ignoree sans rejeter le reste`() {
+        val raw = """
+            {"entries": [
+              {"kind": "TOP_MOVIES"},
+              {"kind": "SOMETHING_NEW", "visible": false},
+              {"kind": "GENRE", "genre": {"isTv": false, "genreId": 16, "name": "Animation"}}
+            ], "updatedAt": 42}
+        """.trimIndent()
+
+        val state = Json { ignoreUnknownKeys = true }.decodeFromString<HomeLayoutState>(raw)
+
+        assertEquals(listOf("TOP_MOVIES", "GENRE:movie:16"), ids(state.entries))
+        assertEquals(42, state.updatedAt)
+    }
+
+    /** Un magasin d'avant les dates se relit, à 0. */
+    @Test
+    fun `un magasin d'avant les dates se relit`() {
+        val state = Json { ignoreUnknownKeys = true }
+            .decodeFromString<HomeLayoutState>("""{"entries": [{"kind": "RESUME"}]}""")
+
+        assertEquals(listOf("RESUME"), ids(state.entries))
+        assertEquals(0, state.updatedAt)
+        assertTrue(state.genresRemovedAt.isEmpty())
     }
 
     /** L'ordre de déclaration de l'enum *est* la disposition par défaut. */

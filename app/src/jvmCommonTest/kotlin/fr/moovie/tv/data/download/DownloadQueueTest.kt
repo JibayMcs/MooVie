@@ -212,6 +212,31 @@ class DownloadQueueTest {
         awaitState(store, film.key, DownloadState.DONE)
     }
 
+    /**
+     * Pause puis relance aussitôt du même titre : l'ancien travail met un moment
+     * à s'arrêter (écriture en vol), et son `finally` arrive **après** que le
+     * nouveau a pris la clé. Il ne doit retirer que sa propre entrée, sans quoi
+     * le nouveau téléchargement tourne sans être vu de la file.
+     */
+    @Test
+    fun lAncienTravailNeRetirePasLEntreeDuSuivant() = runBlocking {
+        val store = MemoryStore()
+        val fetcher = BlockingFetcher()
+        val queue = queue(store, fetcher)
+
+        queue.enqueue(film, stream)
+        withTimeout(WAIT_MS) { started.await() }
+        queue.pause(film.key)
+        queue.enqueue(film, stream)
+
+        // L'ancien finit son écriture, publie sa pause et passe par son `finally`.
+        withTimeout(WAIT_MS) { while (!fetcher.finished) delay(10) }
+        delay(SLOW_WRITE_MS)
+
+        assertTrue(film.key in queue.active, "l'ancien travail a retiré l'entrée du suivant")
+        queue.haltForExit()
+    }
+
     private companion object {
         const val SLOW_WRITE_MS = 200L
         const val WAIT_MS = 5_000L

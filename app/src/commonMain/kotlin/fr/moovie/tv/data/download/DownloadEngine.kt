@@ -168,7 +168,7 @@ class DownloadEngine(
         // entre deux écritures suffit largement à une barre de progression, et
         // laisse le magasin tranquille.
         var dernierePublication = 0L
-        val bytes = fetchResilient(download, stream, stream.url, target) { recus, total ->
+        val bytes = fetchDirect(download, stream, target) { recus, total ->
             val maintenant = maintenantMs()
             if (maintenant - dernierePublication >= PROGRESS_INTERVAL_MS) {
                 dernierePublication = maintenant
@@ -200,23 +200,26 @@ class DownloadEngine(
         stream: PlayableStream,
         dir: Path,
     ): DownloadOutcome {
-        var source = stream
-        var playlistText = fetchText(source, source.url, dir)
-
-        // Une master playlist ne contient aucun segment : il faut redescendre
-        // d'un cran avant de pouvoir localiser quoi que ce soit.
-        var playlistUrl = source.url
-        if (HlsPlaylist.isMaster(playlistText)) {
-            playlistUrl = HlsPlaylist.pickVariant(playlistText, playlistUrl)
-                ?: return DownloadOutcome.Failed("Aucune variante lisible dans la playlist")
-            playlistText = fetchText(source, playlistUrl, dir)
-        }
-
-        val local = HlsPlaylist.localize(playlistText, playlistUrl)
+        val local = mediaPlaylist(stream, dir)
+            ?: return DownloadOutcome.Failed("Aucune variante lisible dans la playlist")
         if (local.resources.isEmpty()) return DownloadOutcome.Failed("Playlist sans segment")
 
-        systemeFichiers.write(dir / PLAYLIST_NAME) { writeUtf8(local.text) }
+        // La playlist n'existe sous son vrai nom qu'une fois **tous** les
+        // segments posés : c'est sa présence que les lecteurs prennent pour
+        // « téléchargé ». Écrite d'emblée sous `stream.m3u8`, un titre en pause
+        // ou en échec remplaçait la lecture réseau et s'arrêtait net au premier
+        // segment manquant. Un `stream.m3u8` laissé par une version antérieure
+        // sur un téléchargement inachevé est retiré : s'il est là, c'est qu'on
+        // reprend, donc qu'il ment.
+        val finale = dir / PLAYLIST_NAME
+        val partielle = dir / PARTIAL_PLAYLIST_NAME
+        runCatching { systemeFichiers.delete(finale) }
+        systemeFichiers.write(partielle) { writeUtf8(local.text) }
 
+        // La source courante, et les URL qu'elle désigne. Remplacées ensemble
+        // après une re-résolution : le jeton neuf sert à tous les segments
+        // suivants, au lieu d'une extraction complète par segment.
+        var courante = SourceHls(stream, local)
         var done = 0
         var bytes = 0L
         publish(
@@ -227,14 +230,16 @@ class DownloadEngine(
             ),
         )
 
-        for (resource in local.resources) {
-            val target = dir / resource.localName
+        for (index in local.resources.indices) {
+            val target = dir / local.resources[index].localName
             // Le disque est l'état : ce qui est déjà là ne se retélécharge pas.
             val dejaLa = systemeFichiers.metadataOrNull(target)?.size ?: 0L
             bytes += if (dejaLa > 0) {
                 dejaLa
             } else {
-                fetchResilient(download, source, resource.url, target)
+                val (recus, suivante) = fetchSegment(download, courante, index, target, dir)
+                courante = suivante
+                recus
             }
             done++
             // On ne publie pas à chaque segment : une série en compte des
@@ -267,6 +272,8 @@ class DownloadEngine(
             }
         }
 
+        // Tout est là : la playlist prend son nom, et le titre devient lisible.
+        systemeFichiers.atomicMove(partielle, finale)
         publish(
             download.copy(
                 state = DownloadState.DONE,
@@ -278,33 +285,100 @@ class DownloadEngine(
         return DownloadOutcome.Done(bytes)
     }
 
+    /** Une source HLS et les ressources que sa playlist désigne, dans l'ordre. */
+    private class SourceHls(val stream: PlayableStream, val playlist: LocalPlaylist) {
+        val resources: List<HlsResource> get() = playlist.resources
+    }
+
     /**
-     * Récupère, et **re-résout une fois** si l'hébergeur refuse.
-     *
-     * Un refus en cours de route veut presque toujours dire que le jeton de
-     * l'URL a expiré, pas que le fichier a disparu. Redemander une source
-     * fraîche coûte une requête ; ne pas le faire coûte tout ce qui a déjà été
-     * téléchargé.
+     * La playlist média de [source], localisée. Une master ne contient aucun
+     * segment : on redescend d'un cran sur sa meilleure variante. Null si la
+     * master n'en propose aucune.
      */
-    private suspend fun fetchResilient(
+    private suspend fun mediaPlaylist(source: PlayableStream, dir: Path): LocalPlaylist? {
+        var playlistUrl = source.url
+        var playlistText = fetchText(source, playlistUrl, dir)
+        if (HlsPlaylist.isMaster(playlistText)) {
+            playlistUrl = HlsPlaylist.pickVariant(playlistText, playlistUrl) ?: return null
+            playlistText = fetchText(source, playlistUrl, dir)
+        }
+        return HlsPlaylist.localize(playlistText, playlistUrl)
+    }
+
+    /**
+     * Récupère le segment [index], et **re-résout une fois** si l'hébergeur
+     * refuse.
+     *
+     * Un refus en cours de route veut presque toujours dire que le jeton a
+     * expiré, et ce jeton est souvent dans l'URL du segment elle-même : rejouer
+     * l'ancienne URL avec des en-têtes frais ne suffit pas. On recharge donc la
+     * playlist de la source fraîche et on y retrouve le segment **par son
+     * index** : même rang, même nom local, URL neuve. Si la nouvelle playlist ne
+     * décrit pas le même découpage (autre variante, autre nombre de segments,
+     * autres durées `#EXTINF`, voir [HlsPlaylist.sameSegmentation]), ses URL
+     * désigneraient d'autres octets que ceux déjà sur le disque : on échoue
+     * alors proprement, avec un message qui le dit, plutôt que de mélanger deux
+     * encodages dans le même dossier ou de rejouer les anciennes URL, dont le
+     * jeton vient justement d'être refusé. Même chose si la source fraîche
+     * n'est plus du HLS ou si sa playlist ne se lit pas : rien ne permet alors
+     * de vérifier le découpage.
+     *
+     * La source rendue est celle à utiliser pour la suite.
+     */
+    private suspend fun fetchSegment(
         download: Download,
-        stream: PlayableStream,
-        url: String,
+        courante: SourceHls,
+        index: Int,
         target: Path,
-        onProgress: suspend (recus: Long, total: Long) -> Unit = { _, _ -> },
-    ): Long = try {
-        fetcher.fetch(url, stream.headers, target, onProgress)
+        dir: Path,
+    ): Pair<Long, SourceHls> = try {
+        fetcher.fetch(courante.resources[index].url, courante.stream.headers, target) to courante
     } catch (annulation: CancellationException) {
         // Coroutine annulée : pas de nouvelle résolution, elle n'aurait qu'un
         // appel réseau inutile à faire pendant l'arrêt.
         throw annulation
     } catch (first: Exception) {
-        val fresh = resolver.resolve(download.key, download.language)
-            ?: throw first
-        // L'URL du segment vient de l'ancienne playlist : on ne peut pas la
-        // rejouer telle quelle sur la nouvelle source. Seuls les *en-têtes*
-        // fraîchement obtenus servent — c'est eux que l'hébergeur vérifie.
-        fetcher.fetch(url, fresh.headers, target, onProgress)
+        val fresh = resolver.resolve(download.key, download.language) ?: throw first
+        if (!isHls(fresh.url)) throw DecoupageDifferent(first)
+        val fraiche = try {
+            mediaPlaylist(fresh, dir)
+        } catch (annulation: CancellationException) {
+            throw annulation
+        } catch (_: Exception) {
+            null
+        } ?: throw first
+        if (!HlsPlaylist.sameSegmentation(courante.playlist, fraiche)) throw DecoupageDifferent(first)
+        val suivante = SourceHls(fresh, fraiche)
+        fetcher.fetch(suivante.resources[index].url, fresh.headers, target) to suivante
+    }
+
+    /**
+     * La source re-résolue ne découpe plus le flux comme celle dont les segments
+     * sont déjà sur le disque. Le message est celui que verra l'utilisateur.
+     */
+    private class DecoupageDifferent(cause: Throwable) :
+        IllegalStateException("La source a changé de découpage, téléchargement à relancer", cause)
+
+    /**
+     * Récupère le fichier unique, et **re-résout une fois** si l'hébergeur
+     * refuse. Le jeton d'un MP4 direct est dans son URL : c'est sur l'URL
+     * fraîche qu'on recommence, pas sur l'ancienne avec des en-têtes neufs.
+     */
+    private suspend fun fetchDirect(
+        download: Download,
+        stream: PlayableStream,
+        target: Path,
+        onProgress: suspend (recus: Long, total: Long) -> Unit,
+    ): Long = try {
+        fetcher.fetch(stream.url, stream.headers, target, onProgress)
+    } catch (annulation: CancellationException) {
+        throw annulation
+    } catch (first: Exception) {
+        val fresh = resolver.resolve(download.key, download.language) ?: throw first
+        // Une source devenue HLS entre-temps écrirait une playlist sous le nom
+        // `video.mp4` : mieux vaut échouer que livrer un fichier illisible.
+        if (isHls(fresh.url)) throw first
+        fetcher.fetch(fresh.url, fresh.headers, target, onProgress)
     }
 
     /**
@@ -376,13 +450,44 @@ class DownloadEngine(
 /** Nom de la playlist locale, celle que les lecteurs ouvriront. */
 const val PLAYLIST_NAME = "stream.m3u8"
 
+/**
+ * Nom de la playlist tant que le téléchargement n'est pas fini. Renommée en
+ * [PLAYLIST_NAME] au dernier segment : sa présence sous ce nom-là n'engage
+ * donc personne à la lire.
+ */
+const val PARTIAL_PLAYLIST_NAME = "stream.m3u8.partial"
+
 /** Le fichier à lire pour un titre téléchargé, ou null s'il n'est pas complet. */
-fun playableFile(key: String): Path? {
-    val dir = downloadDir(key)
+fun playableFile(key: String): Path? = playableFileIn(downloadDir(key))
+
+/**
+ * [playableFile] sur un dossier donné, pour l'éprouver hors du dossier réel.
+ *
+ * Une playlist finale ne suffit pas à elle seule : les versions antérieures
+ * l'écrivaient **avant** le premier segment, et des téléchargements inachevés
+ * la portent encore sur les appareils. On vérifie donc que son dernier segment
+ * est sur le disque. Les ressources se téléchargent dans l'ordre de la
+ * playlist, et chacune n'apparaît sous son nom qu'une fois complète : le
+ * dernier présent, tous le sont. Un téléchargement terminé par une ancienne
+ * version passe ce contrôle tel quel, sans migration.
+ */
+internal fun playableFileIn(dir: Path): Path? {
     val playlist = dir / PLAYLIST_NAME
-    if (systemeFichiers.exists(playlist)) return playlist
+    if (systemeFichiers.exists(playlist) && hlsComplete(dir, playlist)) return playlist
     val mp4 = dir / "video.mp4"
     return mp4.takeIf { (systemeFichiers.metadataOrNull(it)?.size ?: 0L) > 0L }
+}
+
+private fun hlsComplete(dir: Path, playlist: Path): Boolean {
+    val text = runCatching { systemeFichiers.read(playlist) { readUtf8() } }.getOrNull() ?: return false
+    val dernier = text.lineSequence()
+        .map { it.trim() }
+        .lastOrNull { it.isNotEmpty() && !it.startsWith("#") }
+        ?: return false
+    // Un nom local est plat (`seg00042.ts`) : une ligne qui désigne autre chose
+    // n'est pas une playlist écrite par le moteur.
+    if ('/' in dernier || ':' in dernier) return false
+    return (systemeFichiers.metadataOrNull(dir / dernier)?.size ?: 0L) > 0L
 }
 
 /**

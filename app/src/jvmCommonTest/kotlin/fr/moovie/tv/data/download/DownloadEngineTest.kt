@@ -391,7 +391,181 @@ class DownloadEngineTest {
         assertTrue(outcome is DownloadOutcome.Failed)
         assertTrue(fetcher.calls.isNotEmpty(), "le téléchargement doit avoir commencé")
         val dir = File(root, safeName(download.key))
-        assertTrue(File(dir, PLAYLIST_NAME).exists(), "la playlist locale doit rester")
+        assertTrue(File(dir, PARTIAL_PLAYLIST_NAME).exists(), "la playlist partielle doit rester")
+        assertFalse(File(dir, PLAYLIST_NAME).exists(), "un titre inachevé ne doit pas porter la playlist finale")
+        assertEquals(null, playableFileIn(dir.toOkioPath()), "un titre inachevé ne doit pas être lisible")
+    }
+
+    // --- Téléchargement partiel ----------------------------------------------
+
+    /**
+     * Un téléchargement HLS interrompu ne doit **jamais** passer pour terminé.
+     * La playlist finale était écrite avant le premier segment : un titre en
+     * échec remplaçait la lecture réseau et s'arrêtait au premier trou.
+     */
+    @Test
+    fun `un hls interrompu n est pas lisible`() = runTest {
+        val fetcher = FakeFetcher(
+            mapOf(stream.url to playlist),
+            failOn = setOf("https://cdn.example.com/v/seg1.ts"),
+        )
+
+        val outcome = engine(fetcher).run(download, stream)
+
+        assertTrue(outcome is DownloadOutcome.Failed)
+        val dir = File(root, safeName(download.key))
+        assertTrue(File(dir, "seg00000.ts").exists())
+        assertFalse(File(dir, PLAYLIST_NAME).exists())
+        assertEquals(null, playableFileIn(dir.toOkioPath()))
+    }
+
+    @Test
+    fun `un hls termine est lisible et ne laisse pas de playlist partielle`() = runTest {
+        engine(FakeFetcher(mapOf(stream.url to playlist))).run(download, stream)
+
+        val dir = File(root, safeName(download.key))
+        assertEquals(dir.toOkioPath() / PLAYLIST_NAME, playableFileIn(dir.toOkioPath()))
+        assertFalse(File(dir, PARTIAL_PLAYLIST_NAME).exists())
+    }
+
+    /** Compatibilité : un dossier fini par une ancienne version reste lisible. */
+    @Test
+    fun `un ancien telechargement termine reste lisible`() {
+        val dir = File(root, "ancien-fini").also { it.mkdirs() }
+        File(dir, PLAYLIST_NAME).writeText(LOCALE)
+        File(dir, "seg00000.ts").writeText("a")
+        File(dir, "seg00001.ts").writeText("b")
+
+        assertEquals(dir.toOkioPath() / PLAYLIST_NAME, playableFileIn(dir.toOkioPath()))
+    }
+
+    /**
+     * Les anciennes versions laissaient `stream.m3u8` sur un téléchargement
+     * inachevé : il ne doit pas être lu, et une reprise doit le retirer jusqu'à
+     * ce que le dernier segment soit là.
+     */
+    @Test
+    fun `un ancien telechargement inacheve n est pas lisible puis se reprend`() = runTest {
+        val dir = File(root, safeName(download.key)).also { it.mkdirs() }
+        File(dir, PLAYLIST_NAME).writeText(LOCALE)
+        File(dir, "seg00000.ts").writeText("a")
+
+        assertEquals(null, playableFileIn(dir.toOkioPath()))
+
+        val outcome = engine(FakeFetcher(mapOf(stream.url to playlist))).run(download, stream)
+
+        assertTrue(outcome is DownloadOutcome.Done)
+        assertEquals(dir.toOkioPath() / PLAYLIST_NAME, playableFileIn(dir.toOkioPath()))
+    }
+
+    // --- Re-résolution --------------------------------------------------------
+
+    /** Le jeton d'un MP4 est dans son URL : c'est l'URL fraîche qu'il faut demander. */
+    @Test
+    fun `un mp4 refuse est retente sur l url fraiche`() = runTest {
+        val ancien = "https://cdn.example.com/v/film.mp4?t=vieux"
+        val frais = "https://cdn.example.com/v/film.mp4?t=neuf"
+        val fetcher = FakeFetcher(emptyMap(), failOn = setOf(ancien))
+        val resolver = StreamResolver { _, _ ->
+            PlayableStream(url = frais, format = StreamFormat.MP4, headers = mapOf("Referer" to "https://frais.example.com/"))
+        }
+
+        val outcome = engine(fetcher, resolver)
+            .run(download, stream.copy(url = ancien, format = StreamFormat.MP4))
+
+        assertTrue(outcome is DownloadOutcome.Done)
+        assertEquals(listOf(ancien, frais), fetcher.calls)
+        assertEquals("https://frais.example.com/", fetcher.headersSeen.last()["Referer"])
+        assertTrue(File(File(root, safeName(download.key)), "video.mp4").exists())
+    }
+
+    /**
+     * Segments à jeton : la playlist fraîche est rechargée, le segment retrouvé
+     * par son index, et la source fraîche **gardée** pour la suite. Une seule
+     * extraction, et aucun segment suivant ne repasse par l'ancien jeton.
+     */
+    @Test
+    fun `un segment a jeton expire est repris sur la playlist fraiche`() = runTest {
+        val vieux = "https://cdn.example.com/v/stream.m3u8?t=vieux"
+        val neuf = "https://cdn2.example.com/w/stream.m3u8?t=neuf"
+        fun media(jeton: String) = """
+            #EXTM3U
+            #EXTINF:10.0,
+            seg0.ts?t=$jeton
+            #EXTINF:10.0,
+            seg1.ts?t=$jeton
+            #EXTINF:10.0,
+            seg2.ts?t=$jeton
+            #EXT-X-ENDLIST
+        """.trimIndent()
+        val fetcher = FakeFetcher(
+            mapOf(vieux to media("vieux"), neuf to media("neuf")),
+            failOn = setOf(
+                "https://cdn.example.com/v/seg1.ts?t=vieux",
+                "https://cdn.example.com/v/seg2.ts?t=vieux",
+            ),
+        )
+        var resolutions = 0
+        val resolver = StreamResolver { _, _ ->
+            resolutions++
+            stream.copy(url = neuf)
+        }
+
+        val outcome = engine(fetcher, resolver).run(download, stream.copy(url = vieux))
+
+        assertTrue(outcome is DownloadOutcome.Done, "résultat : $outcome")
+        assertEquals(1, resolutions, "une seule extraction pour toute la suite")
+        assertTrue("https://cdn2.example.com/w/seg1.ts?t=neuf" in fetcher.calls)
+        assertTrue("https://cdn2.example.com/w/seg2.ts?t=neuf" in fetcher.calls)
+        assertFalse("https://cdn.example.com/v/seg2.ts?t=vieux" in fetcher.calls)
+        val dir = File(root, safeName(download.key))
+        assertEquals("octets-de-https://cdn2.example.com/w/seg1.ts?t=neuf", File(dir, "seg00001.ts").readText())
+        assertEquals(dir.toOkioPath() / PLAYLIST_NAME, playableFileIn(dir.toOkioPath()))
+    }
+
+    /**
+     * La source re-résolue découpe le flux autrement (mêmes noms, autres durées :
+     * un autre encodage). Ses URL désigneraient d'autres octets que ceux déjà
+     * sur le disque : le téléchargement échoue proprement, sans rien mélanger.
+     */
+    @Test
+    fun `une source fraiche au decoupage different echoue proprement`() = runTest {
+        val vieux = "https://cdn.example.com/v/stream.m3u8?t=vieux"
+        val neuf = "https://cdn2.example.com/w/stream.m3u8?t=neuf"
+        fun media(jeton: String, duree: String) = """
+            #EXTM3U
+            #EXTINF:$duree,
+            seg0.ts?t=$jeton
+            #EXTINF:$duree,
+            seg1.ts?t=$jeton
+            #EXT-X-ENDLIST
+        """.trimIndent()
+        val fetcher = FakeFetcher(
+            mapOf(vieux to media("vieux", "10.0"), neuf to media("neuf", "6.0")),
+            failOn = setOf("https://cdn.example.com/v/seg1.ts?t=vieux"),
+        )
+        val resolver = StreamResolver { _, _ -> stream.copy(url = neuf) }
+
+        val outcome = engine(fetcher, resolver).run(download, stream.copy(url = vieux))
+
+        assertTrue(outcome is DownloadOutcome.Failed, "résultat : $outcome")
+        val raison = (outcome as DownloadOutcome.Failed).reason
+        assertTrue("découpage" in raison, "raison : $raison")
+        assertFalse(fetcher.calls.any { "cdn2.example.com/w/seg" in it }, "aucun segment du nouvel encodage")
+        assertFalse(File(File(root, safeName(download.key)), "seg00001.ts").exists())
+        assertNoTempPlaylist()
+    }
+
+    private companion object {
+        /** Une playlist telle que le moteur l'écrit, en noms locaux. */
+        val LOCALE = """
+            #EXTM3U
+            #EXTINF:10.0,
+            seg00000.ts
+            #EXTINF:10.0,
+            seg00001.ts
+            #EXT-X-ENDLIST
+        """.trimIndent()
     }
 
     /**

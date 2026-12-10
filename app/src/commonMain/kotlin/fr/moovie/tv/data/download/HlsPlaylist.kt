@@ -16,6 +16,13 @@ data class LocalPlaylist(
     /** Le m3u8 à écrire à côté des segments. */
     val text: String,
     val resources: List<HlsResource>,
+    /**
+     * La durée annoncée par `#EXTINF` pour chaque segment, dans l'ordre, null
+     * si la ligne manque ou ne se lit pas. C'est l'empreinte du découpage : deux
+     * playlists du même encodage annoncent les mêmes durées, deux variantes ou
+     * deux encodages presque jamais.
+     */
+    val durations: List<Double?> = emptyList(),
 )
 
 /**
@@ -79,6 +86,8 @@ object HlsPlaylist {
         var segments = 0
         var keys = 0
         var maps = 0
+        val durations = mutableListOf<Double?>()
+        var duree: Double? = null
 
         val rewritten = text.lines().joinToString("\n") { raw ->
             val line = raw.trim()
@@ -96,9 +105,16 @@ object HlsPlaylist {
                     "init${maps++}.mp4".also { resources += HlsResource(resolve(baseUrl, uri), it) }
                 }
 
+                line.startsWith("#EXTINF:") -> {
+                    duree = line.removePrefix("#EXTINF:").substringBefore(',').trim().toDoubleOrNull()
+                    raw
+                }
+
                 line.startsWith("#") -> raw
 
                 else -> {
+                    durations += duree
+                    duree = null
                     // `String.format` est propre à la JVM. `padStart` donne le
                     // même « seg00042.ts » : le compteur est toujours positif,
                     // seul cas où les deux diffèrent.
@@ -108,7 +124,30 @@ object HlsPlaylist {
                 }
             }
         }
-        return LocalPlaylist(text = rewritten, resources = resources)
+        return LocalPlaylist(text = rewritten, resources = resources, durations = durations)
+    }
+
+    /**
+     * Les deux playlists décrivent-elles **le même découpage** ?
+     *
+     * Même nombre de segments, mêmes noms locaux (donc mêmes clés, mêmes
+     * segments d'initialisation, mêmes conteneurs) et mêmes durées `#EXTINF`.
+     * C'est la condition pour prendre les URL de [fraiche] à la place de celles
+     * de [courante] sans mélanger deux encodages dans un même dossier : un
+     * segment au même rang mais d'une autre variante ou d'un autre encodage
+     * donnerait une vidéo qui saute ou ne se décode plus.
+     *
+     * Les durées se comparent à la milliseconde : `10`, `10.0` et `10.000`
+     * disent la même chose. Une durée illisible des deux côtés passe ; d'un seul
+     * côté, non.
+     */
+    fun sameSegmentation(courante: LocalPlaylist, fraiche: LocalPlaylist): Boolean {
+        if (courante.resources.size != fraiche.resources.size) return false
+        if (courante.durations.size != fraiche.durations.size) return false
+        if (courante.resources.map { it.localName } != fraiche.resources.map { it.localName }) return false
+        return courante.durations.zip(fraiche.durations).all { (a, b) ->
+            if (a == null || b == null) a == b else kotlin.math.abs(a - b) < 0.001
+        }
     }
 
     private fun replaceUri(line: String, tag: Regex, rename: (String) -> String?): String {

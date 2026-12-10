@@ -5,7 +5,9 @@ import fr.moovie.tv.data.net.Connectivity
 import fr.moovie.tv.data.settings.SettingsRepository
 import fr.moovie.tv.data.watch.WatchProgressRepository
 import kotlin.concurrent.Volatile
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -59,7 +61,16 @@ object SyncCoordinator {
     /** Plancher entre deux retours au premier plan. */
     private const val FOREGROUND_INTERVAL_MS = 5 * 60_000L
 
-    suspend fun sync(trigger: SyncTrigger, now: Long): SyncReport? {
+    /**
+     * Sur [Dispatchers.Default] en entier : les appelants sont sur Main
+     * (`lifecycleScope`, `LaunchedEffect`), et ouvrir le dépôt, dériver la clé,
+     * décoder et fusionner n'ont rien à y faire. [SyncEngine.sync] change
+     * aussi de dispatcher, mais tout ce qui l'entoure ici le mérite autant.
+     */
+    suspend fun sync(trigger: SyncTrigger, now: Long): SyncReport? =
+        withContext(Dispatchers.Default) { syncHorsFilPrincipal(trigger, now) }
+
+    private suspend fun syncHorsFilPrincipal(trigger: SyncTrigger, now: Long): SyncReport? {
         // Hors ligne, on ne tente rien.
         //
         // L'échec serait silencieux de toute façon, mais il coûterait une

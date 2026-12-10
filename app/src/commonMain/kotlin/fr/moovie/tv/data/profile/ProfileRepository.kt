@@ -1,13 +1,16 @@
 package fr.moovie.tv.data.profile
 
-import fr.moovie.tv.shared.maintenantMs
+import androidx.datastore.preferences.core.MutablePreferences
+import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import fr.moovie.tv.data.store.ActiveProfile
 import fr.moovie.tv.data.store.DEFAULT_PROFILE_ID
 import fr.moovie.tv.data.store.clearProfileStores
 import fr.moovie.tv.data.store.preferencesStore
+import fr.moovie.tv.data.sync.MoovieClock
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.encodeToString
@@ -35,7 +38,7 @@ class ProfileRepository {
      * touché à la feature se lit donc comme un profil unique, sans cas
      * particulier à traiter partout ailleurs.
      */
-    val profiles: Flow<List<Profile>> = store.data.map { prefs -> complete(decode(prefs[PROFILES])) }
+    val profiles: Flow<List<Profile>> = store.data.map { prefs -> complete(decode(prefs[PROFILES])) }.distinctUntilChanged()
 
     /**
      * Suppressions datées : identifiant de profil vers l'instant du retrait.
@@ -51,7 +54,7 @@ class ProfileRepository {
      * décision la plus récente gagne » : un profil recréé après coup doit
      * pouvoir l'emporter sur son propre retrait.
      */
-    val deletedAt: Flow<Map<String, Long>> = store.data.map { prefs -> decodeTombstones(prefs[DELETED]) }
+    val deletedAt: Flow<Map<String, Long>> = store.data.map { prefs -> decodeTombstones(prefs[DELETED]) }.distinctUntilChanged()
 
     /**
      * L'identifiant actif, ramené au profil d'origine si celui qu'on avait
@@ -61,13 +64,13 @@ class ProfileRepository {
     val activeId: Flow<String> = store.data.map { prefs ->
         val known = complete(decode(prefs[PROFILES])).map { it.id }
         prefs[ACTIVE]?.takeIf { it in known } ?: DEFAULT_PROFILE_ID
-    }
+    }.distinctUntilChanged()
 
     /** Le profil actif en entier, pour l'afficher. */
     val active: Flow<Profile> = store.data.map { prefs ->
         val all = complete(decode(prefs[PROFILES]))
         all.firstOrNull { it.id == prefs[ACTIVE] } ?: Profile.Default
-    }
+    }.distinctUntilChanged()
 
     /**
      * Pose [ActiveProfile] avant que quoi que ce soit ne lise des données.
@@ -95,16 +98,24 @@ class ProfileRepository {
         store.edit { it[ACTIVE] = id }
     }
 
-    /** Crée un profil et rend son identifiant. Ne bascule pas dessus. */
-    suspend fun create(name: String, now: Long): Profile {
-        val current = profiles.first()
-        val profile = Profile(
-            id = newId(now, current.map { it.id }.toSet()),
-            name = name.trim(),
-            colorIndex = current.size % Profile.COLOR_COUNT,
-            createdAt = now,
-        )
-        write(current + profile)
+    /**
+     * Crée un profil et rend son identifiant. Ne bascule pas dessus.
+     *
+     * [now] doit venir de [MoovieClock.now] : `createdAt` est comparé aux
+     * retraits datés par les autres appareils (voir [isDeleted]), et une date
+     * prise sur l'horloge brute de la box n'est pas corrigée de son écart.
+     */
+    suspend fun create(name: String, now: Long = MoovieClock.now()): Profile {
+        lateinit var profile: Profile
+        update { current ->
+            profile = Profile(
+                id = newId(now, current.map { it.id }.toSet()),
+                name = name.trim(),
+                colorIndex = current.size % Profile.COLOR_COUNT,
+                createdAt = now,
+            )
+            current + profile
+        }
         return profile
     }
 
@@ -121,26 +132,25 @@ class ProfileRepository {
         if (profile.isDefault) {
             // Le profil d'origine n'a pas à être créé : il existe partout. Seuls
             // son nom et sa couleur voyagent.
-            write(profiles.first().map { if (it.isDefault) profile else it })
+            update { current -> current.map { if (it.isDefault) profile else it } }
             return
         }
-        val current = profiles.first()
-        write(
+        update { current ->
             if (current.any { it.id == profile.id }) {
                 current.map { if (it.id == profile.id) it.copy(name = profile.name, colorIndex = profile.colorIndex) else it }
             } else {
                 current + profile
-            },
-        )
+            }
+        }
     }
 
     /** Renomme. Un nom vide sur le profil d'origine le renvoie à son libellé traduit. */
     suspend fun rename(id: String, name: String) {
-        write(profiles.first().map { if (it.id == id) it.copy(name = name.trim()) else it })
+        update { current -> current.map { if (it.id == id) it.copy(name = name.trim()) else it } }
     }
 
     suspend fun setColor(id: String, colorIndex: Int) {
-        write(profiles.first().map { if (it.id == id) it.copy(colorIndex = colorIndex) else it })
+        update { current -> current.map { if (it.id == id) it.copy(colorIndex = colorIndex) else it } }
     }
 
     /**
@@ -153,23 +163,31 @@ class ProfileRepository {
      * On bascule d'abord si c'était l'actif, pour qu'aucun flux ne lise les
      * données au moment où elles sont vidées.
      */
-    suspend fun delete(id: String, now: Long = maintenantMs()) {
+    suspend fun delete(id: String, now: Long = MoovieClock.now()) {
         if (id == DEFAULT_PROFILE_ID) return
-        if (activeId.first() == id) setActive(DEFAULT_PROFILE_ID)
-        write(profiles.first().filterNot { it.id == id })
-        // La pierre tombale part avec la synchro : c'est elle qui apprend le
-        // retrait aux autres appareils, et qui empêche le fichier distant — qui
-        // contient encore le profil — de le réécrire ici au prochain import.
-        rememberDeletion(id, now)
+        // Retrait, bascule éventuelle et pierre tombale en une seule écriture :
+        // la pierre part avec la synchro, c'est elle qui apprend le retrait aux
+        // autres appareils et qui empêche le fichier distant (qui contient
+        // encore le profil) de le réécrire ici au prochain import.
+        var leftActive = false
+        store.edit { prefs ->
+            leftActive = removeProfiles(prefs, setOf(id))
+            prefs[DELETED] = json.encodeToString(
+                stamp(decodeTombstones(prefs[DELETED]), mapOf(id to now)),
+            )
+        }
+        if (leftActive) ActiveProfile.id = DEFAULT_PROFILE_ID
         clearProfileStores(id)
     }
 
     /** Date un retrait, en gardant la décision la plus récente. */
-    suspend fun rememberDeletion(id: String, now: Long) {
+    suspend fun rememberDeletion(id: String, now: Long = MoovieClock.now()) {
         if (id == DEFAULT_PROFILE_ID) return
-        val merged = deletedAt.first().toMutableMap()
-        if ((merged[id] ?: 0L) < now) merged[id] = now
-        store.edit { it[DELETED] = json.encodeToString(merged) }
+        store.edit { prefs ->
+            prefs[DELETED] = json.encodeToString(
+                stamp(decodeTombstones(prefs[DELETED]), mapOf(id to now)),
+            )
+        }
     }
 
     /**
@@ -182,26 +200,77 @@ class ProfileRepository {
      */
     suspend fun mergeDeletions(incoming: Map<String, Long>) {
         if (incoming.isEmpty()) return
-        val merged = deletedAt.first().toMutableMap()
-        incoming.forEach { (id, at) ->
-            if (id != DEFAULT_PROFILE_ID && (merged[id] ?: 0L) < at) merged[id] = at
+        // Fusion des pierres et retrait des profils condamnés dans la même
+        // transaction : une création ou un renommage concurrent ne peut ni être
+        // perdu, ni passer entre la lecture des pierres et leur application.
+        var doomed: Set<String> = emptySet()
+        var leftActive = false
+        store.edit { prefs ->
+            val merged = stamp(decodeTombstones(prefs[DELETED]), incoming)
+            prefs[DELETED] = json.encodeToString(merged)
+            doomed = complete(decode(prefs[PROFILES]))
+                .filter { isDeleted(it, merged) }
+                .map { it.id }
+                .toSet()
+            leftActive = doomed.isNotEmpty() && removeProfiles(prefs, doomed)
         }
-        store.edit { it[DELETED] = json.encodeToString(merged) }
-
-        val doomed = profiles.first().filter { !it.isDefault && isDeleted(it, merged) }
-        doomed.forEach { delete(it.id, merged.getValue(it.id)) }
+        if (leftActive) ActiveProfile.id = DEFAULT_PROFILE_ID
+        doomed.forEach { clearProfileStores(it) }
     }
 
     /** Vrai si le retrait de ce profil est plus récent que sa création. */
     fun isDeleted(profile: Profile, tombstones: Map<String, Long>): Boolean =
         !profile.isDefault && (tombstones[profile.id] ?: 0L) > profile.createdAt
 
-    private suspend fun write(list: List<Profile>) {
+    /**
+     * Lecture, transformation et écriture de la liste **dans la même
+     * transaction**. Lire `profiles.first()` puis écrire à part laissait une
+     * fenêtre où un import de synchro concurrent perdait sa mise à jour.
+     */
+    private suspend fun update(transform: (List<Profile>) -> List<Profile>) {
+        store.edit { prefs -> writeList(prefs, transform(complete(decode(prefs[PROFILES])))) }
+    }
+
+    private fun writeList(prefs: MutablePreferences, list: List<Profile>) {
         // Le profil d'origine est déduit, pas stocké : ne persister que ce qui
         // s'en écarte évite qu'une liste vide et une liste « juste le défaut »
         // soient deux états distincts à distinguer.
         val stored = list.filterNot { it == Profile.Default }
-        store.edit { it[PROFILES] = json.encodeToString(stored) }
+        prefs[PROFILES] = json.encodeToString(stored)
+    }
+
+    /**
+     * Retire des profils de la liste. Si l'actif en fait partie, on revient au
+     * profil d'origine dans le magasin, et la fonction rend `true`.
+     *
+     * Elle ne touche **pas** à [ActiveProfile] : elle s'exécute dans un bloc
+     * `edit`, que DataStore peut rejouer, et dont l'écriture peut échouer. Poser
+     * le profil actif depuis là, c'était basculer toute l'app sur un retrait
+     * qui n'avait peut-être jamais eu lieu. L'appelant le pose après le succès
+     * de l'écriture, et **avant** de vider les magasins : aucun dépôt
+     * reconstruit ne doit lire les données au moment où elles sont vidées.
+     */
+    private fun removeProfiles(prefs: MutablePreferences, ids: Set<String>): Boolean {
+        val removable = ids - DEFAULT_PROFILE_ID
+        if (removable.isEmpty()) return false
+        val leftActive = activeIn(prefs) in removable || ActiveProfile.id in removable
+        if (leftActive) prefs[ACTIVE] = DEFAULT_PROFILE_ID
+        writeList(prefs, complete(decode(prefs[PROFILES])).filterNot { it.id in removable })
+        return leftActive
+    }
+
+    private fun activeIn(prefs: Preferences): String {
+        val known = complete(decode(prefs[PROFILES])).map { it.id }
+        return prefs[ACTIVE]?.takeIf { it in known } ?: DEFAULT_PROFILE_ID
+    }
+
+    /** Fusionne des retraits datés : la décision la plus récente gagne. */
+    private fun stamp(current: Map<String, Long>, incoming: Map<String, Long>): Map<String, Long> {
+        val merged = current.toMutableMap()
+        incoming.forEach { (id, at) ->
+            if (id != DEFAULT_PROFILE_ID && (merged[id] ?: 0L) < at) merged[id] = at
+        }
+        return merged
     }
 
     private fun decodeTombstones(raw: String?): Map<String, Long> =

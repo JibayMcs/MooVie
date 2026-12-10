@@ -10,6 +10,9 @@ import kotlinx.coroutines.flow.map
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import fr.moovie.tv.shared.genererUuid
+import fr.moovie.tv.shared.octetsAleatoires
+import kotlin.io.encoding.Base64
+import kotlin.io.encoding.ExperimentalEncodingApi
 
 /**
  * Fournisseur choisi, identifiants, et ce que la dernière synchro a appris.
@@ -192,7 +195,26 @@ class SyncSettingsRepository {
         if (active == SyncProvider.NONE) return null
         val store = SyncProviders.open(active, credentials.first()) ?: return null
         val secret = passphrase.first()
-        return if (secret.isBlank()) store else EncryptedSyncStore(store, secret)
+        return if (secret.isBlank()) store else EncryptedSyncStore(store, secret, ::writeSalt)
+    }
+
+    /**
+     * Sel d'écriture du chiffrement, propre à l'installation, forgé au premier
+     * besoin comme [deviceId].
+     *
+     * Il permet de garder la clé dérivée en cache d'une publication à l'autre :
+     * voir [EncryptedSyncStore]. Il n'a rien de secret - il voyage en clair en
+     * tête de chaque fichier - et le perdre ne coûte qu'une dérivation.
+     */
+    @OptIn(ExperimentalEncodingApi::class)
+    private suspend fun writeSalt(): ByteArray {
+        store.data.first()[WRITE_SALT]
+            ?.let { runCatching { Base64.decode(it) }.getOrNull() }
+            ?.takeIf { it.size == EncryptedSyncStore.SALT_BYTES }
+            ?.let { return it }
+        val fresh = octetsAleatoires(EncryptedSyncStore.SALT_BYTES)
+        store.edit { it[WRITE_SALT] = Base64.encode(fresh) }
+        return fresh
     }
 
     private companion object {
@@ -203,5 +225,6 @@ class SyncSettingsRepository {
         val CLOCK_OFFSET = longPreferencesKey("clock_offset")
         val LAST_FAILURE = stringPreferencesKey("last_failure")
         val PASSPHRASE = stringPreferencesKey("passphrase")
+        val WRITE_SALT = stringPreferencesKey("write_salt")
     }
 }

@@ -177,4 +177,38 @@ class HlsPlaylistTest {
 
         assertEquals("seg00000.ts", HlsPlaylist.localize(odd, base).resources.single().localName)
     }
+
+    // --- Même découpage --------------------------------------------------------
+
+    private fun decoupe(vararg durees: String, jeton: String = "a") = HlsPlaylist.localize(
+        buildString {
+            appendLine("#EXTM3U")
+            durees.forEachIndexed { i, d ->
+                appendLine("#EXTINF:$d,")
+                appendLine("seg$i.ts?t=$jeton")
+            }
+            append("#EXT-X-ENDLIST")
+        },
+        base,
+    )
+
+    @Test
+    fun `les durees extinf sont relevees par segment`() {
+        assertEquals(listOf(10.0, 4.5), decoupe("10.0", "4.5").durations)
+    }
+
+    @Test
+    fun `un jeton neuf sur le meme decoupage est accepte`() {
+        assertTrue(HlsPlaylist.sameSegmentation(decoupe("10", "4.5"), decoupe("10.000", "4.500", jeton = "b")))
+    }
+
+    @Test
+    fun `un autre nombre de segments est refuse`() {
+        assertFalse(HlsPlaylist.sameSegmentation(decoupe("10", "10"), decoupe("10", "10", "10")))
+    }
+
+    @Test
+    fun `d autres durees au meme nombre de segments sont refusees`() {
+        assertFalse(HlsPlaylist.sameSegmentation(decoupe("10", "10", "4"), decoupe("6", "6", "12")))
+    }
 }

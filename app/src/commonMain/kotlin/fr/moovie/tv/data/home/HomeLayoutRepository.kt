@@ -6,6 +6,7 @@ import fr.moovie.tv.data.store.ActiveProfile
 import fr.moovie.tv.data.store.STORE_HOME
 import fr.moovie.tv.data.store.preferencesStore
 import fr.moovie.tv.data.store.profileStoreName
+import fr.moovie.tv.data.sync.MoovieClock
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -49,8 +50,14 @@ class HomeLayoutRepository(
      * pas seulement au démarrage.
      */
     val layout: Flow<List<HomeLayoutEntry>> = store.data.map { prefs ->
-        mergeHomeLayout(decode(prefs[LAYOUT]))
+        mergeHomeLayout(decode(prefs[LAYOUT])?.entries)
     }.distinctUntilChanged()
+
+    /**
+     * La disposition avec ses dates, pour l'export et la fusion : sans elles, une
+     * synchro ne saurait dire laquelle des deux dispositions est la plus récente.
+     */
+    suspend fun state(): HomeLayoutState = complete(decode(store.data.first()[LAYOUT]))
 
     /** Les seuls genres épinglés, pour l'état des boutons du catalogue. */
     val pinnedGenres: Flow<List<PinnedGenre>> =
@@ -68,14 +75,14 @@ class HomeLayoutRepository(
         name: String,
         anchorId: String? = null,
         after: Boolean = true,
-    ) = update { current ->
-        insertHomeEntry(current, HomeLayoutEntry.of(PinnedGenre(isTv, genreId, name)), anchorId, after)
+    ) = update { current, now ->
+        insertHomeEntry(current, HomeLayoutEntry.of(PinnedGenre(isTv, genreId, name), pinnedAt = now), anchorId, after)
     }
 
     /** Retire un genre de l'accueil. Le catalogue, lui, le propose toujours. */
     suspend fun unpin(isTv: Boolean, genreId: Int) {
         val key = pinnedGenreKey(isTv, genreId)
-        update { current -> current.filterNot { it.genre?.key == key } }
+        update(buried = key) { current, _ -> current.filterNot { it.genre?.key == key } }
     }
 
     /** Vrai si le genre est déjà sur l'accueil — pour l'état du bouton. */
@@ -91,7 +98,7 @@ class HomeLayoutRepository(
      * permet de les faire revenir depuis l'écran de réorganisation. Un genre
      * épinglé, lui, se retire pour de bon — il se réépingle depuis le catalogue.
      */
-    suspend fun setVisible(id: String, visible: Boolean) = update { current ->
+    suspend fun setVisible(id: String, visible: Boolean) = update { current, _ ->
         current.map { if (it.id == id) it.copy(visible = visible) else it }
     }
 
@@ -99,7 +106,7 @@ class HomeLayoutRepository(
      * Déplace une entrée de [delta] rangs. Le résultat est borné aux extrémités :
      * un appui de trop en haut de liste ne fait rien, il ne renvoie pas en bas.
      */
-    suspend fun move(id: String, delta: Int) = update { current ->
+    suspend fun move(id: String, delta: Int) = update { current, _ ->
         val from = current.indexOfFirst { it.id == id }
         if (from < 0 || delta == 0) return@update current
         val to = (from + delta).coerceIn(0, current.lastIndex)
@@ -107,11 +114,25 @@ class HomeLayoutRepository(
         current.toMutableList().apply { add(to, removeAt(from)) }
     }
 
-    /** Remplace la disposition — import de sauvegarde, ou réorganisation en bloc. */
-    suspend fun replaceAll(entries: List<HomeLayoutEntry>) = update { mergeHomeLayout(entries) }
+    /**
+     * Remplace la disposition par un état **déjà daté** : import de sauvegarde
+     * ou résultat d'une fusion. Les dates sont écrites telles quelles, jamais
+     * rafraîchies : estampiller ici ferait gagner l'appareil qui vient de lire,
+     * à chaque synchro, quelle que soit la disposition la plus récente.
+     *
+     * Rien n'est écrit si l'état ne change pas : une synchro relit chaque
+     * appareil distant, et réécrire le magasin pour rien réveillait l'accueil
+     * autant de fois.
+     */
+    suspend fun replaceAll(state: HomeLayoutState) {
+        store.edit { prefs ->
+            val next = state.copy(entries = mergeHomeLayout(state.entries))
+            if (next != complete(decode(prefs[LAYOUT]))) prefs[LAYOUT] = json.encodeToString(next)
+        }
+    }
 
     /** Rend l'accueil d'origine, sans toucher aux genres épinglés du catalogue. */
-    suspend fun resetToDefault() = update { current ->
+    suspend fun resetToDefault() = update { current, _ ->
         defaultHomeLayout + current.filter { it.kind == HomeRowKind.GENRE }
     }
 
@@ -119,17 +140,35 @@ class HomeLayoutRepository(
      * Lecture-modification-écriture dans une seule transaction `edit` : deux
      * gestes rapprochés (épingler puis déplacer) ne doivent pas se lire l'un
      * l'autre avant écriture.
+     *
+     * Toute modification effective est une décision locale : elle date la
+     * disposition, et [buried] date le retrait du genre désépinglé. Un geste
+     * sans effet (déplacer la première rangée vers le haut) n'écrit rien et ne
+     * date rien, sans quoi il ferait gagner un ordre que personne n'a changé.
      */
-    private suspend fun update(block: (List<HomeLayoutEntry>) -> List<HomeLayoutEntry>) {
+    private suspend fun update(
+        buried: String? = null,
+        block: (List<HomeLayoutEntry>, now: Long) -> List<HomeLayoutEntry>,
+    ) {
         store.edit { prefs ->
-            val current = mergeHomeLayout(decode(prefs[LAYOUT]))
-            prefs[LAYOUT] = json.encodeToString(StoredLayout(block(current)))
+            val current = complete(decode(prefs[LAYOUT]))
+            val now = MoovieClock.now()
+            val entries = block(current.entries, now)
+            if (entries == current.entries) return@edit
+            val removed = buried?.let { current.genresRemovedAt + (it to now) } ?: current.genresRemovedAt
+            prefs[LAYOUT] = json.encodeToString(
+                HomeLayoutState(entries = entries, updatedAt = now, genresRemovedAt = removed),
+            )
         }
     }
 
+    /** Disposition complétée, dates conservées. */
+    private fun complete(stored: HomeLayoutState?): HomeLayoutState =
+        (stored ?: HomeLayoutState()).let { it.copy(entries = mergeHomeLayout(it.entries)) }
+
     /** Un magasin illisible rend null, donc la disposition par défaut. */
-    private fun decode(raw: String?): List<HomeLayoutEntry>? = raw?.let {
-        runCatching { json.decodeFromString<StoredLayout>(it).entries }.getOrNull()
+    private fun decode(raw: String?): HomeLayoutState? = raw?.let {
+        runCatching { json.decodeFromString<HomeLayoutState>(it) }.getOrNull()
     }
 
     private companion object {

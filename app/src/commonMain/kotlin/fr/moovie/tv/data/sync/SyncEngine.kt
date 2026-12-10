@@ -5,6 +5,8 @@ import fr.moovie.tv.data.backup.BackupRepository
 import fr.moovie.tv.data.backup.ImportMode
 import fr.moovie.tv.data.backup.ImportReport
 import fr.moovie.tv.data.backup.MoovieBackup
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /**
  * Second port : **ce qu'on synchronise**, vu par le moteur.
@@ -46,13 +48,7 @@ class BackupSyncSubject(
         // lire. Sans ça, une décision prise juste après pourrait porter un
         // horodatage *inférieur* à celui d'en face — et se faire écraser par ce
         // qu'elle était censée corriger.
-        incoming.profiles.forEach { profile ->
-            profile.watchedAt.values.forEach(MoovieClock::observe)
-            profile.resumeRemovedAt.values.forEach(MoovieClock::observe)
-            profile.watchlistRemovedAt.values.forEach(MoovieClock::observe)
-            profile.resume.forEach { MoovieClock.observe(it.updatedAt) }
-            profile.watchlist.forEach { MoovieClock.observe(it.addedAt) }
-        }
+        observeTimestamps(incoming)
         return backup.import(incoming.stripped(), ImportMode.MERGE)
     }
 
@@ -99,7 +95,16 @@ class SyncEngine(
     private val subject: SyncSubject,
 ) {
 
-    suspend fun sync(now: Long): SyncReport {
+    /**
+     * Toujours hors du fil principal, quel que soit l'appelant.
+     *
+     * Les appels partent d'un `LaunchedEffect`, d'un `lifecycleScope` ou d'un
+     * `viewModelScope`, tous sur Main. Or une synchro, c'est une dérivation
+     * PBKDF2 par appareil inconnu, le décodage et l'encodage JSON de toute la
+     * sauvegarde et la fusion : sur la box, l'interface gelait à chaque retour
+     * au premier plan et à chaque fin de lecture.
+     */
+    suspend fun sync(now: Long): SyncReport = withContext(Dispatchers.Default) {
         val mine = fileNameFor(deviceId)
         val others = store.list().filterNot { it.name == mine }
 
@@ -115,7 +120,7 @@ class SyncEngine(
         val snapshot = subject.snapshot(now)
         val serverTime = store.write(mine, BackupJson.encode(snapshot))
 
-        return SyncReport(devicesSeen = seen, merged = merged, clockOffset = serverTime - now)
+        SyncReport(devicesSeen = seen, merged = merged, clockOffset = serverTime - now)
     }
 
     companion object {
@@ -126,4 +131,33 @@ class SyncEngine(
          */
         fun fileNameFor(deviceId: String) = "moovie-sync-$deviceId.json"
     }
+}
+
+/**
+ * Hisse [MoovieClock] sur **toutes** les dates d'un fichier lu ailleurs qui se
+ * comparent entre appareils, sans exception.
+ *
+ * L'historique et les profils avaient été oubliés, et une date oubliée, c'est
+ * une collection où un retrait fait juste après une synchro peut perdre contre
+ * la décision qu'il voulait corriger. Une collection datée ajoutée au format
+ * doit l'être ici aussi.
+ */
+internal fun observeTimestamps(incoming: MoovieBackup) {
+    incoming.profilesRemovedAt.values.forEach(MoovieClock::observe)
+    incoming.profiles.forEach { profile ->
+        MoovieClock.observe(profile.createdAt)
+        profile.watchedAt.values.forEach(MoovieClock::observe)
+        profile.resumeRemovedAt.values.forEach(MoovieClock::observe)
+        profile.watchlistRemovedAt.values.forEach(MoovieClock::observe)
+        profile.historyRemovedAt.values.forEach(MoovieClock::observe)
+        profile.resume.forEach { MoovieClock.observe(it.updatedAt) }
+        profile.watchlist.forEach { MoovieClock.observe(it.addedAt) }
+        profile.history.forEach { MoovieClock.observe(it.watchedAt) }
+        MoovieClock.observe(profile.homeLayoutUpdatedAt)
+        profile.homeGenresRemovedAt.values.forEach(MoovieClock::observe)
+        profile.homeLayout.forEach { MoovieClock.observe(it.pinnedAt) }
+    }
+    // Fichier d'avant les profils : sa disposition n'est pas datée, mais ses
+    // genres épinglés le sont.
+    incoming.homeLayout.forEach { MoovieClock.observe(it.pinnedAt) }
 }

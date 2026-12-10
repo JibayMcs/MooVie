@@ -1,5 +1,11 @@
 package fr.moovie.tv.data.backup
 
+import fr.moovie.tv.data.home.HomeLayoutEntry
+import fr.moovie.tv.data.home.HomeLayoutState
+import fr.moovie.tv.data.home.HomeRowKind
+import fr.moovie.tv.data.home.PinnedGenre
+import fr.moovie.tv.data.home.defaultHomeLayout
+import fr.moovie.tv.data.home.mergeHomeLayouts
 import fr.moovie.tv.data.watch.HistoryEntry
 import fr.moovie.tv.data.watch.ResumeEntry
 import fr.moovie.tv.data.watch.WatchlistEntry
@@ -242,5 +248,107 @@ class TombstoneMergeTest {
         val backup = WatchState(history = listOf(hist("movie:1", 200)))
 
         assertEquals(2, merge(current, backup).history.size)
+    }
+
+    // --- Disposition de l'accueil : les genres épinglés ont leurs pierres tombales.
+
+    private fun pinned(id: Int, at: Long) =
+        HomeLayoutEntry.of(PinnedGenre(isTv = false, genreId = id, name = "Genre $id"), pinnedAt = at)
+
+    private fun HomeLayoutState.genreIds() = entries.mapNotNull { it.genre?.genreId }.toSet()
+
+    /** Le cas rapporté : désépinglé ici, encore épinglé sur l'autre appareil. */
+    @Test
+    fun `un genre desepingle ne ressuscite pas`() {
+        val current = HomeLayoutState(defaultHomeLayout, updatedAt = 300, genresRemovedAt = mapOf("movie:16" to 300))
+        val remote = HomeLayoutState(defaultHomeLayout + pinned(16, at = 100), updatedAt = 100)
+
+        assertFalse(16 in mergeHomeLayouts(current, remote).genreIds())
+    }
+
+    /** Même si l'autre appareil a réorganisé son accueil depuis, sans rien savoir du retrait. */
+    @Test
+    fun `un genre desepingle ne revient pas avec un ordre distant plus recent`() {
+        val current = HomeLayoutState(defaultHomeLayout, updatedAt = 300, genresRemovedAt = mapOf("movie:16" to 300))
+        val remote = HomeLayoutState(defaultHomeLayout.reversed() + pinned(16, at = 100), updatedAt = 400)
+
+        val merged = mergeHomeLayouts(current, remote)
+
+        assertFalse(16 in merged.genreIds())
+        assertEquals(HomeRowKind.builtIn.last(), merged.entries.first().kind)
+    }
+
+    /** Et le retrait voyage : désépinglé à distance, il disparaît ici. */
+    @Test
+    fun `un retrait de genre venu du fichier s'applique`() {
+        val current = HomeLayoutState(defaultHomeLayout + pinned(16, at = 100), updatedAt = 100)
+        val remote = HomeLayoutState(defaultHomeLayout, updatedAt = 200, genresRemovedAt = mapOf("movie:16" to 200))
+
+        val merged = mergeHomeLayouts(current, remote)
+
+        assertFalse(16 in merged.genreIds())
+        assertEquals(200, merged.genresRemovedAt["movie:16"])
+    }
+
+    /** Un réépinglage postérieur au retrait l'emporte sur lui. */
+    @Test
+    fun `un genre reepingle apres le retrait revient`() {
+        val current = HomeLayoutState(defaultHomeLayout, updatedAt = 200, genresRemovedAt = mapOf("movie:16" to 200))
+        val remote = HomeLayoutState(defaultHomeLayout + pinned(16, at = 300), updatedAt = 300)
+
+        assertTrue(16 in mergeHomeLayouts(current, remote).genreIds())
+    }
+
+    /**
+     * Un fichier d'avant les dates ne sait rien de ses retraits : ses genres
+     * s'ajoutent, ceux de l'appareil restent, et l'ordre local est gardé.
+     */
+    @Test
+    fun `une disposition sans date refait l'union`() {
+        val current = HomeLayoutState(defaultHomeLayout.reversed() + pinned(16, at = 0))
+        val legacy = HomeLayoutState(defaultHomeLayout + pinned(28, at = 0))
+
+        val merged = mergeHomeLayouts(current, legacy)
+
+        assertEquals(setOf(16, 28), merged.genreIds())
+        assertEquals(HomeRowKind.builtIn.last(), merged.entries.first().kind)
+    }
+
+    /** Une sauvegarde d'avant ces champs reste importable, à 0. */
+    @Test
+    fun `une sauvegarde sans dates d'accueil se lit`() {
+        val raw = """
+            {"version": 2, "profiles": [{"id": "default", "homeLayout": [
+              {"kind": "RESUME"}, {"kind": "FUTURE_ROW"},
+              {"kind": "GENRE", "genre": {"isTv": true, "genreId": 10765, "name": "SF"}}
+            ]}]}
+        """.trimIndent()
+
+        val profile = BackupJson.decode(raw)!!.profiles.single()
+
+        assertEquals(listOf("RESUME", "GENRE:tv:10765"), profile.homeLayout.map { it.id })
+        assertEquals(0, profile.homeLayoutUpdatedAt)
+        assertTrue(profile.homeGenresRemovedAt.isEmpty())
+    }
+
+    /** Aller-retour : les dates de l'accueil voyagent dans le fichier. */
+    @Test
+    fun `les dates de l'accueil survivent a l'aller-retour`() {
+        val backup = MoovieBackup(
+            profiles = listOf(
+                BackupProfile(
+                    id = "default",
+                    homeLayout = listOf(pinned(16, at = 123)),
+                    homeLayoutUpdatedAt = 456,
+                    homeGenresRemovedAt = mapOf("movie:28" to 789),
+                ),
+            ),
+        )
+
+        val back = BackupJson.decode(BackupJson.encode(backup))!!.profiles.single()
+
+        assertEquals(123, back.homeLayout.single().pinnedAt)
+        assertEquals(456, back.homeLayoutUpdatedAt)
+        assertEquals(mapOf("movie:28" to 789L), back.homeGenresRemovedAt)
     }
 }

@@ -7,6 +7,8 @@ import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.PBEKeySpec
 import javax.crypto.spec.SecretKeySpec
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 private val aleatoire = SecureRandom()
 
@@ -23,9 +25,11 @@ actual suspend fun deriverCleAes(
     sel: ByteArray,
     iterations: Int,
     bitsCle: Int,
-): ByteArray {
+): ByteArray = withContext(Dispatchers.Default) {
+    // Deux cent mille itérations n'ont rien à faire sur le fil principal,
+    // quel que soit l'appelant : la fonction s'en assure elle-même.
     val spec = PBEKeySpec(phrase.toCharArray(), sel, iterations, bitsCle)
-    return SecretKeyFactory.getInstance(KDF).generateSecret(spec).encoded
+    SecretKeyFactory.getInstance(KDF).generateSecret(spec).encoded
 }
 
 actual suspend fun chiffrerAesGcm(cle: ByteArray, clair: ByteArray): ByteArray {

@@ -1,6 +1,7 @@
 package fr.moovie.tv.data.backup
 
 import fr.moovie.tv.data.home.HomeLayoutRepository
+import fr.moovie.tv.data.home.HomeLayoutState
 import fr.moovie.tv.data.home.mergeHomeLayouts
 import fr.moovie.tv.data.net.DohProvider
 import fr.moovie.tv.data.profile.Profile
@@ -9,6 +10,8 @@ import fr.moovie.tv.data.settings.ScreensaverDelay
 import fr.moovie.tv.data.settings.SettingsRepository
 import fr.moovie.tv.data.settings.StreamLanguage
 import fr.moovie.tv.data.settings.UpdateInterval
+import fr.moovie.tv.data.sync.MoovieClock
+import fr.moovie.tv.data.watch.TitleMeta
 import fr.moovie.tv.data.watch.WatchProgressRepository
 import fr.moovie.tv.shared.appVersionName
 import fr.moovie.tv.shared.platformName
@@ -56,7 +59,7 @@ class BackupRepository(
             // Dépôts visant explicitement ce profil : basculer dessus pour le
             // lire aurait fait clignoter l'écran de l'utilisateur à chaque export.
             val watch = WatchProgressRepository(profile.id)
-            val layout = HomeLayoutRepository(profile.id)
+            val layout = HomeLayoutRepository(profile.id).state()
             BackupProfile(
                 id = profile.id,
                 createdAt = profile.createdAt,
@@ -72,7 +75,9 @@ class BackupRepository(
                 history = watch.history.first(),
                 audioTracks = watch.audioTracks(),
                 titles = watch.titles(),
-                homeLayout = layout.layout.first(),
+                homeLayout = layout.entries,
+                homeLayoutUpdatedAt = layout.updatedAt,
+                homeGenresRemovedAt = layout.genresRemovedAt,
             )
         }
 
@@ -156,26 +161,12 @@ class BackupRepository(
                 audioTracks = entry.audioTracks,
             )
             val (merged, report) = mergeWatchState(current, incoming, mode)
-            watch.replaceAll(
-                resume = merged.resume,
-                watchlist = merged.watchlist,
-                watched = merged.watched,
-                history = merged.history,
-                audioTracks = merged.audioTracks,
-                titles = entry.titles,
-                watchedAt = merged.watchedAt,
-                resumeRemovedAt = merged.resumeRemovedAt,
-                watchlistRemovedAt = merged.watchlistRemovedAt,
-                historyRemovedAt = merged.historyRemovedAt,
+            applyWatch(watch, current, merged, entry.titles)
+            applyLayout(
+                layout,
+                HomeLayoutState(entry.homeLayout, entry.homeLayoutUpdatedAt, entry.homeGenresRemovedAt),
+                mode,
             )
-            if (entry.homeLayout.isNotEmpty()) {
-                layout.replaceAll(
-                    when (mode) {
-                        ImportMode.REPLACE -> entry.homeLayout
-                        ImportMode.MERGE -> mergeHomeLayouts(layout.layout.first(), entry.homeLayout)
-                    },
-                )
-            }
             total = total.plus(report)
         }
         return total
@@ -196,7 +187,30 @@ class BackupRepository(
         )
         val (merged, report) = mergeBackup(current, backup, mode)
 
-        watchRepo.replaceAll(
+        applyWatch(watchRepo, current, merged, backup.titles)
+        // Un fichier d'avant les profils ne date pas sa disposition : en fusion,
+        // l'ordre de l'appareil est donc gardé et seuls ses genres s'ajoutent.
+        applyLayout(layoutRepo, HomeLayoutState(backup.homeLayout), mode)
+        return report
+    }
+
+    /**
+     * Écrit l'état fusionné, **sauf s'il ne change rien**. Une synchro fusionne
+     * chaque appareil distant dans chaque profil : réécrire le magasin entier à
+     * chaque fois, pour un résultat identique, c'était N × P écritures et autant
+     * de flux réveillés pour rien.
+     */
+    private suspend fun applyWatch(
+        watch: WatchProgressRepository,
+        current: WatchState,
+        merged: WatchState,
+        titles: Map<String, TitleMeta>,
+    ) {
+        if (sameWatchState(current, merged)) {
+            val known = watch.titles()
+            if (titles.all { (key, meta) -> known[key] == meta }) return
+        }
+        watch.replaceAll(
             resume = merged.resume,
             watchlist = merged.watchlist,
             watched = merged.watched,
@@ -204,24 +218,49 @@ class BackupRepository(
             audioTracks = merged.audioTracks,
             // Les fiches de l'appareil ne sont pas effacées par `replaceAll` :
             // celles du fichier viennent les compléter.
-            titles = backup.titles,
+            titles = titles,
             watchedAt = merged.watchedAt,
             resumeRemovedAt = merged.resumeRemovedAt,
             watchlistRemovedAt = merged.watchlistRemovedAt,
             historyRemovedAt = merged.historyRemovedAt,
         )
-        // L'ordre du fichier l'emporte ; en fusion, les genres épinglés propres à
-        // cet appareil sont conservés (voir [mergeHomeLayouts]).
-        if (backup.homeLayout.isNotEmpty()) {
-            layoutRepo.replaceAll(
-                when (mode) {
-                    ImportMode.REPLACE -> backup.homeLayout
-                    ImportMode.MERGE -> mergeHomeLayouts(layoutRepo.layout.first(), backup.homeLayout)
-                },
-            )
-        }
-        return report
     }
+
+    /**
+     * Applique la disposition du fichier.
+     *
+     * En [ImportMode.MERGE], la plus récente gagne et les genres se fusionnent
+     * avec leurs retraits (voir [mergeHomeLayouts]) ; l'ancienne règle, « l'ordre
+     * du fichier l'emporte », imposait la disposition distante à chaque synchro.
+     * Un fichier muet sur l'accueil (ni entrée ni retrait) laisse celui de
+     * l'appareil intact.
+     */
+    private suspend fun applyLayout(repo: HomeLayoutRepository, incoming: HomeLayoutState, mode: ImportMode) {
+        if (incoming.entries.isEmpty() && incoming.genresRemovedAt.isEmpty()) return
+        // Même raison que pour les autres horodatages distants (voir
+        // `BackupSyncSubject.merge`) : notre prochain geste doit dater après eux.
+        MoovieClock.observe(incoming.updatedAt)
+        incoming.genresRemovedAt.values.forEach(MoovieClock::observe)
+        incoming.entries.forEach { MoovieClock.observe(it.pinnedAt) }
+        repo.replaceAll(
+            when (mode) {
+                ImportMode.REPLACE -> restoredLayout(incoming, MoovieClock.now())
+                ImportMode.MERGE -> mergeHomeLayouts(repo.state(), incoming)
+            },
+        )
+    }
+
+    /** Comparaison au contenu : l'ordre des listes dépend de qui les a produites. */
+    private fun sameWatchState(a: WatchState, b: WatchState): Boolean =
+        a.resume.toSet() == b.resume.toSet() &&
+            a.watchlist.toSet() == b.watchlist.toSet() &&
+            a.history.toSet() == b.history.toSet() &&
+            a.watched == b.watched &&
+            a.watchedAt == b.watchedAt &&
+            a.audioTracks == b.audioTracks &&
+            a.resumeRemovedAt == b.resumeRemovedAt &&
+            a.watchlistRemovedAt == b.watchlistRemovedAt &&
+            a.historyRemovedAt == b.historyRemovedAt
 
     private suspend fun currentSettings() = BackupSettings(
         streamLanguage = settingsRepo.streamLanguage.first().name,
@@ -234,6 +273,7 @@ class BackupRepository(
         playerClock = settingsRepo.playerClock.first(),
         trailerAutoplay = settingsRepo.trailerAutoplay.first(),
         trailerSound = settingsRepo.trailerSound.first(),
+        ambientCompatibleVideo = settingsRepo.ambientCompatibleVideo.first(),
         updatePrereleases = settingsRepo.updatePrereleases.first(),
         hideHistoryWidgets = settingsRepo.hideHistoryWidgets.first(),
         updateInterval = settingsRepo.updateInterval.first().name,
@@ -271,6 +311,7 @@ class BackupRepository(
         s.playerClock?.let { settingsRepo.setPlayerClock(it) }
         s.trailerAutoplay?.let { settingsRepo.setTrailerAutoplay(it) }
         s.trailerSound?.let { settingsRepo.setTrailerSound(it) }
+        s.ambientCompatibleVideo?.let { settingsRepo.setAmbientCompatibleVideo(it) }
         s.updatePrereleases?.let { settingsRepo.setUpdatePrereleases(it) }
         s.hideHistoryWidgets?.let { settingsRepo.setHideHistoryWidgets(it) }
         s.splashAnimation?.let { settingsRepo.setSplashAnimation(it) }
@@ -281,3 +322,22 @@ class BackupRepository(
         s.disabledProviders.forEach { settingsRepo.setProviderEnabled(it, enabled = false) }
     }
 }
+
+/**
+ * La disposition qu'écrit une restauration en [ImportMode.REPLACE], **datée de
+ * maintenant**.
+ *
+ * Restaurer est une décision locale, prise après tout ce que porte le fichier.
+ * Gardée à sa date d'origine, la disposition restaurée perdait contre celle,
+ * plus récente, d'un autre appareil dès la synchro suivante, qui la défaisait
+ * en silence. Les genres épinglés reçoivent la même date, sans quoi un retrait
+ * distant postérieur à leur épinglage d'origine les décrocherait encore.
+ *
+ * [now] doit venir de [MoovieClock.now], appelé **après** avoir observé les
+ * dates du fichier : il les dépasse alors toutes.
+ */
+internal fun restoredLayout(incoming: HomeLayoutState, now: Long): HomeLayoutState =
+    incoming.copy(
+        entries = incoming.entries.map { if (it.genre != null) it.copy(pinnedAt = now) else it },
+        updatedAt = now,
+    )

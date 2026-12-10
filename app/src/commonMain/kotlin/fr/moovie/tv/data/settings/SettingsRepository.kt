@@ -2,6 +2,7 @@ package fr.moovie.tv.data.settings
 
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
+import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import fr.moovie.tv.core.subtitles.model.SubtitleBackdrop
@@ -23,8 +24,20 @@ class SettingsRepository {
 
     private val store = preferencesStore("moovie_settings")
 
+    /**
+     * Un réglage n'émet que lorsque **sa** valeur change.
+     *
+     * Le magasin réémet tout son contenu à chaque écriture, quelle que soit la
+     * clé touchée. Sans filtre, régler la taille des sous-titres réveillait le
+     * `combine(dohEnabled, dohProvider)` des points d'entrée, qui rappelait
+     * `AppDns.configure` : client DoH reconstruit, cache DNS vidé, pour un
+     * réglage sans aucun rapport.
+     */
+    private fun <T> setting(read: (Preferences) -> T): Flow<T> =
+        store.data.map(read).distinctUntilChanged()
+
     val tmdbApiKey: Flow<String> =
-        store.data.map { it[TMDB_API_KEY].orEmpty() }.distinctUntilChanged()
+        setting { it[TMDB_API_KEY].orEmpty() }
 
     /**
      * L'installation a-t-elle été menée à son terme ?
@@ -45,20 +58,20 @@ class SettingsRepository {
      * punition pour être resté.
      */
     val onboardingDone: Flow<Boolean> =
-        store.data.map { it[ONBOARDING_DONE] ?: it[TMDB_API_KEY].orEmpty().isNotBlank() }
+        setting { it[ONBOARDING_DONE] ?: it[TMDB_API_KEY].orEmpty().isNotBlank() }
 
     suspend fun setOnboardingDone(value: Boolean) =
         store.edit { it[ONBOARDING_DONE] = value }
 
     val streamLanguage: Flow<StreamLanguage> =
-        store.data.map {
+        setting {
             runCatching { StreamLanguage.valueOf(it[STREAM_LANGUAGE] ?: "VF") }
                 .getOrDefault(StreamLanguage.VF)
         }
 
     /** Providers désactivés par l'utilisateur (par défaut : aucun). */
     val disabledProviders: Flow<Set<String>> =
-        store.data.map { prefs ->
+        setting { prefs ->
             prefs[DISABLED_PROVIDERS]?.split(',')?.filter { it.isNotBlank() }?.toSet() ?: emptySet()
         }
 
@@ -67,24 +80,24 @@ class SettingsRepository {
      * Les providers absents de la liste passent en fin, dans l'ordre du registre.
      */
     val providerOrder: Flow<List<String>> =
-        store.data.map { prefs ->
+        setting { prefs ->
             prefs[PROVIDER_ORDER]?.split(',')?.filter { it.isNotBlank() } ?: emptyList()
         }
 
     /** DoH activé (par défaut oui : nécessaire au contournement du blocage FAI). */
     val dohEnabled: Flow<Boolean> =
-        store.data.map { it[DOH_ENABLED] ?: true }
+        setting { it[DOH_ENABLED] ?: true }
 
     /** Résolveur DoH choisi (par défaut Cloudflare). */
     val dohProvider: Flow<DohProvider> =
-        store.data.map {
+        setting {
             runCatching { DohProvider.valueOf(it[DOH_PROVIDER] ?: "CLOUDFLARE") }
                 .getOrDefault(DohProvider.CLOUDFLARE)
         }
 
     /** Boutons « Passer l'intro / le générique » (TheIntroDB) — activés par défaut. */
     val skipIntroOutro: Flow<Boolean> =
-        store.data.map { it[SKIP_INTRO_OUTRO] ?: true }
+        setting { it[SKIP_INTRO_OUTRO] ?: true }
 
     suspend fun setSkipIntroOutro(value: Boolean) =
         store.edit { it[SKIP_INTRO_OUTRO] = value }
@@ -95,7 +108,7 @@ class SettingsRepository {
      * bonus qu'on va chercher.
      */
     val hideHistoryWidgets: Flow<Boolean> =
-        store.data.map { it[HIDE_HISTORY_WIDGETS] ?: true }
+        setting { it[HIDE_HISTORY_WIDGETS] ?: true }
 
     suspend fun setHideHistoryWidgets(value: Boolean) =
         store.edit { it[HIDE_HISTORY_WIDGETS] = value }
@@ -111,14 +124,14 @@ class SettingsRepository {
      * tout le monde.
      */
     val splashAnimation: Flow<Boolean> =
-        store.data.map { it[SPLASH_ANIMATION] ?: false }
+        setting { it[SPLASH_ANIMATION] ?: false }
 
     suspend fun setSplashAnimation(value: Boolean) =
         store.edit { it[SPLASH_ANIMATION] = value }
 
     /** Fréquence de vérification des mises à jour (30 min par défaut). */
     val updateInterval: Flow<UpdateInterval> =
-        store.data.map {
+        setting {
             runCatching { UpdateInterval.valueOf(it[UPDATE_INTERVAL] ?: "M30") }
                 .getOrDefault(UpdateInterval.M30)
         }
@@ -144,14 +157,14 @@ class SettingsRepository {
      * comparaison de versions sait faire.
      */
     val updatePrereleases: Flow<Boolean> =
-        store.data.map { it[UPDATE_PRERELEASES] ?: false }
+        setting { it[UPDATE_PRERELEASES] ?: false }
 
     suspend fun setUpdatePrereleases(value: Boolean) =
         store.edit { it[UPDATE_PRERELEASES] = value }
 
     /** Délai avant l'écran de veille en pause (15 min par défaut). */
     val screensaverDelay: Flow<ScreensaverDelay> =
-        store.data.map {
+        setting {
             runCatching { ScreensaverDelay.valueOf(it[SCREENSAVER_DELAY] ?: "M15") }
                 .getOrDefault(ScreensaverDelay.M15)
         }
@@ -161,7 +174,7 @@ class SettingsRepository {
 
     /** Enchaînement automatique de l'épisode suivant en fin de lecture. */
     val autoPlayNext: Flow<Boolean> =
-        store.data.map { it[AUTO_PLAY_NEXT] ?: true }
+        setting { it[AUTO_PLAY_NEXT] ?: true }
 
     suspend fun setAutoPlayNext(value: Boolean) =
         store.edit { it[AUTO_PLAY_NEXT] = value }
@@ -171,7 +184,7 @@ class SettingsRepository {
      * savoir l'heure sans sortir de l'app est précisément ce qu'on cherche.
      */
     val playerClock: Flow<Boolean> =
-        store.data.map { it[PLAYER_CLOCK] ?: true }
+        setting { it[PLAYER_CLOCK] ?: true }
 
     suspend fun setPlayerClock(value: Boolean) =
         store.edit { it[PLAYER_CLOCK] = value }
@@ -186,7 +199,7 @@ class SettingsRepository {
      * désactive, pas la fonctionnalité.
      */
     val trailerAutoplay: Flow<Boolean> =
-        store.data.map { it[TRAILER_AUTOPLAY] ?: true }
+        setting { it[TRAILER_AUTOPLAY] ?: true }
 
     suspend fun setTrailerAutoplay(value: Boolean) =
         store.edit { it[TRAILER_AUTOPLAY] = value }
@@ -209,10 +222,26 @@ class SettingsRepository {
      * surprise à tout le monde une fois.
      */
     val trailerSound: Flow<Boolean> =
-        store.data.map { it[TRAILER_SOUND] ?: false }
+        setting { it[TRAILER_SOUND] ?: false }
 
     suspend fun setTrailerSound(value: Boolean) =
         store.edit { it[TRAILER_SOUND] = value }
+
+    /**
+     * Vidéo du lecteur rendue dans une `TextureView` plutôt que dans une
+     * `SurfaceView`. **Inactive par défaut**, et réservée à Android.
+     *
+     * Sur certaines box (Amlogic, Realtek), le décodeur matériel envoie l'image
+     * sur un plan vidéo que le compositeur ne voit pas : une ambiance lumineuse
+     * qui capture l'écran reçoit alors du noir. La `TextureView` passe la vidéo
+     * par une copie GPU, capturable, au prix de la HDR et du mode tunnel. D'où
+     * un réglage coupé par défaut, qui ne coûte rien à qui n'en a pas besoin.
+     */
+    val ambientCompatibleVideo: Flow<Boolean> =
+        setting { it[AMBIENT_COMPATIBLE_VIDEO] ?: false }
+
+    suspend fun setAmbientCompatibleVideo(value: Boolean) =
+        store.edit { it[AMBIENT_COMPATIBLE_VIDEO] = value }
 
     suspend fun setDohEnabled(value: Boolean) =
         store.edit { it[DOH_ENABLED] = value }
@@ -228,7 +257,7 @@ class SettingsRepository {
      * de TMDB. Facultative — sans elle la lecture des
      * segments fonctionne, seul le signalement est fermé.
      */
-    val introDbApiKey: Flow<String> = store.data.map { it[INTRODB_API_KEY].orEmpty() }
+    val introDbApiKey: Flow<String> = setting { it[INTRODB_API_KEY].orEmpty() }
 
     suspend fun setIntroDbApiKey(value: String) =
         store.edit { it[INTRODB_API_KEY] = value }
@@ -257,7 +286,7 @@ class SettingsRepository {
      * suit en premier critère. La première langue de la liste passe donc avant
      * toutes les autres, quelle que soit la popularité du sous-titre.
      */
-    val subtitleLanguages: Flow<List<String>> = store.data.map { prefs ->
+    val subtitleLanguages: Flow<List<String>> = setting { prefs ->
         prefs[SUBTITLE_LANGUAGES]?.split(',')?.filter { it.isNotBlank() }
             ?: listOf("fr", "en")
     }
@@ -272,7 +301,7 @@ class SettingsRepository {
      * une valeur devenue inconnue (un enum renommé, une sauvegarde d'une version
      * ultérieure) retombe sur son défaut **sans emporter les deux autres**.
      */
-    val subtitleStyle: Flow<SubtitleStyle> = store.data.map { prefs ->
+    val subtitleStyle: Flow<SubtitleStyle> = setting { prefs ->
         SubtitleStyle(
             size = prefs[SUBTITLE_SIZE].toEnum(SubtitleSize.entries, SubtitleStyle.Default.size),
             color = prefs[SUBTITLE_COLOR].toEnum(SubtitleColor.entries, SubtitleStyle.Default.color),
@@ -322,6 +351,7 @@ class SettingsRepository {
         val PLAYER_CLOCK = booleanPreferencesKey("player_clock")
         val TRAILER_AUTOPLAY = booleanPreferencesKey("trailer_autoplay")
         val TRAILER_SOUND = booleanPreferencesKey("trailer_sound")
+        val AMBIENT_COMPATIBLE_VIDEO = booleanPreferencesKey("ambient_compatible_video")
         val UPDATE_PRERELEASES = booleanPreferencesKey("update_prereleases")
         val UPDATE_INTERVAL = stringPreferencesKey("update_interval")
         val SCREENSAVER_DELAY = stringPreferencesKey("screensaver_delay")

@@ -123,6 +123,36 @@ class BackupJsonTest {
         assertTrue(fields.none { it.contains("Token", ignoreCase = false) }, "$fields")
     }
 
+    /** Le réglage de vidéo en TextureView voyage avec les autres réglages du lecteur. */
+    @Test
+    fun `le reglage de video compatible ambiance lumineuse fait l'aller-retour`() {
+        val withAmbient = full.copy(
+            settings = full.settings?.copy(ambientCompatibleVideo = true),
+        )
+
+        val decoded = BackupJson.decode(BackupJson.encode(withAmbient))
+
+        assertEquals(true, decoded?.settings?.ambientCompatibleVideo)
+    }
+
+    /**
+     * Une sauvegarde d'avant le réglage ne le porte pas : le champ reste nul, et
+     * l'import laisse alors la valeur de l'appareil intacte (faux par défaut).
+     * Le fichier ne doit donc pas forcer une valeur qu'il ignore.
+     */
+    @Test
+    fun `une ancienne sauvegarde sans le reglage laisse la valeur nulle`() {
+        val raw = """
+            {"version":${MoovieBackup.FORMAT_VERSION},
+             "settings":{"streamLanguage":"VF","trailerSound":false}}
+        """.trimIndent()
+
+        val backup = BackupJson.decode(raw)
+
+        assertNull(backup?.settings?.ambientCompatibleVideo)
+        assertEquals(false, backup?.settings?.trailerSound)
+    }
+
     @Test
     fun `une sauvegarde vide se relit`() {
         val backup = BackupJson.decode(BackupJson.encode(MoovieBackup()))

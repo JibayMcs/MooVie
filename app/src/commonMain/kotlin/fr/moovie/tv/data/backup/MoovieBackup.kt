@@ -1,6 +1,7 @@
 package fr.moovie.tv.data.backup
 
 import fr.moovie.tv.data.home.HomeLayoutEntry
+import fr.moovie.tv.data.home.LenientHomeLayoutSerializer
 import fr.moovie.tv.data.watch.HistoryEntry
 import fr.moovie.tv.data.watch.ResumeEntry
 import fr.moovie.tv.data.watch.TitleMeta
@@ -65,8 +66,10 @@ data class MoovieBackup(
      * [BackupSettings]. Restaurer une sauvegarde sur une machine neuve doit
      * rendre *son* accueil, pas celui d'origine avec les bons films dedans.
      * Vide = le fichier n'en parle pas (sauvegarde d'avant cette version), et
-     * l'accueil de l'appareil reste alors intact.
+     * l'accueil de l'appareil reste alors intact. Une rangée d'une version
+     * plus récente est ignorée, pas le fichier ([LenientHomeLayoutSerializer]).
      */
+    @Serializable(with = LenientHomeLayoutSerializer::class)
     val homeLayout: List<HomeLayoutEntry> = emptyList(),
 
     /**
@@ -184,7 +187,24 @@ data class BackupProfile(
     val historyRemovedAt: Map<String, Long> = emptyMap(),
     val audioTracks: Map<String, String> = emptyMap(),
     val titles: Map<String, TitleMeta> = emptyMap(),
+    /** Voir [MoovieBackup.homeLayout]. Une rangée inconnue est ignorée, pas le fichier. */
+    @Serializable(with = LenientHomeLayoutSerializer::class)
     val homeLayout: List<HomeLayoutEntry> = emptyList(),
+    /**
+     * Dernière modification de l'ordre ou de la visibilité de l'accueil.
+     *
+     * C'est ce qui permet à la fusion de garder l'ordre le plus récent au lieu
+     * d'imposer celui du fichier à chaque synchro. 0 sur un fichier d'avant :
+     * l'ordre de l'appareil est alors conservé.
+     */
+    val homeLayoutUpdatedAt: Long = 0,
+    /**
+     * Genres désépinglés, et quand (clé de genre vers instant du retrait).
+     *
+     * Sans ces dates, un genre retiré ici revenait tant qu'un autre appareil
+     * l'avait encore. Vide sur un fichier d'avant, et la fusion refait l'union.
+     */
+    val homeGenresRemovedAt: Map<String, Long> = emptyMap(),
 )
 
 /** Réglages transportés. Nommés, pas sérialisés en vrac, pour rester lisibles. */
@@ -201,6 +221,11 @@ data class BackupSettings(
     /** Nul dans les sauvegardes d'avant la bande-annonce : le réglage garde alors sa valeur. */
     val trailerAutoplay: Boolean? = null,
     val trailerSound: Boolean? = null,
+    /**
+     * Vidéo du lecteur en `TextureView` (Android). Nul dans les sauvegardes
+     * d'avant ce réglage : l'appareil garde alors sa valeur, faux par défaut.
+     */
+    val ambientCompatibleVideo: Boolean? = null,
     val updatePrereleases: Boolean? = null,
     val hideHistoryWidgets: Boolean? = null,
     val updateInterval: String? = null,

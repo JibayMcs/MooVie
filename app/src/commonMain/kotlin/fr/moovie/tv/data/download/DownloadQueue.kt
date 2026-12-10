@@ -3,6 +3,7 @@ package fr.moovie.tv.data.download
 import fr.moovie.tv.core.sources.model.PlayableStream
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import fr.moovie.tv.shared.dispatcherEs
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.joinAll
@@ -100,29 +101,50 @@ internal class DownloadQueueCore(
      */
     fun enqueue(download: Download, stream: PlayableStream) {
         if (verrou.avec { jobs.containsKey(download.key) }) return
+        val queued = download.copy(state = DownloadState.QUEUED, error = null)
+        // Le travail est créé **sans démarrer** (`CoroutineStart.LAZY`) : sa
+        // référence est ainsi connue de son propre `finally` et inscrite dans
+        // `jobs` avant que le corps ne s'exécute. Sans cela, une coroutine
+        // terminée avant l'inscription laissait une entrée orpheline, un titre
+        // impossible à relancer.
+        //
+        // Le retrait ne vise que **ce** travail : après une pause, un nouvel
+        // `enqueue` de la même clé peut prendre la place avant que l'ancien
+        // n'atteigne son `finally` (l'annulation n'est pas instantanée).
+        // Retirer la clé sans regarder effaçait alors l'entrée du suivant, qui
+        // tournait sans être vu : bouton de nouveau actif, double lancement
+        // possible, pause sans effet.
+        lateinit var travail: Job
+        travail = scope.launch(start = CoroutineStart.LAZY) {
+            store.put(queued)
+            try {
+                serial.withLock { run(queued, stream) }
+            } finally {
+                val vide = verrou.avec {
+                    if (jobs[download.key] === travail) jobs.remove(download.key)
+                    jobs.isEmpty()
+                }
+                // Dernier travail terminé : on rend la main, ce qui retire
+                // aussi la notification. Rien ne doit rester dans le volet.
+                if (vide) onIdle()
+            }
+        }
+        // Vérification et inscription d'un seul tenant : deux appels
+        // simultanés ne lancent pas deux fois la même clé.
+        val inscrit = verrou.avec {
+            if (jobs.containsKey(download.key)) false else { jobs[download.key] = travail; true }
+        }
+        if (!inscrit) {
+            travail.cancel()
+            return
+        }
         // Avant de lancer quoi que ce soit : sans premier plan, Android tue ce
         // processus au premier passage en arrière-plan et le téléchargement
         // meurt en silence.
         onBusy()
-        val queued = download.copy(state = DownloadState.QUEUED, error = null)
-        // L'enregistrement se fait **sous le verrou et autour du lancement**,
-        // comme l'affectation d'origine le faisait implicitement : la coroutine
-        // démarre aussitôt, et si elle se terminait avant qu'on ait noté sa
-        // référence, le retrait ne trouverait rien à retirer et l'entrée
-        // resterait pour toujours — un titre impossible à relancer.
-        verrou.avec {
-            jobs[download.key] = scope.launch {
-                store.put(queued)
-                try {
-                    serial.withLock { run(queued, stream) }
-                } finally {
-                    verrou.avec { jobs.remove(download.key) }
-                    // Dernier travail terminé : on rend la main, ce qui retire
-                    // aussi la notification. Rien ne doit rester dans le volet.
-                    if (verrou.avec { jobs.isEmpty() }) onIdle()
-                }
-            }
-        }
+        // Démarré hors du verrou : sur un répartiteur qui exécute sur place, le
+        // corps reprendrait le verrou depuis l'intérieur.
+        travail.start()
     }
 
     private suspend fun run(download: Download, stream: PlayableStream) {

@@ -6,6 +6,10 @@ import fr.moovie.tv.data.backup.ImportReport
 import fr.moovie.tv.data.backup.MoovieBackup
 import fr.moovie.tv.data.backup.WatchState
 import fr.moovie.tv.data.backup.mergeWatchState
+import fr.moovie.tv.data.home.HomeLayoutEntry
+import fr.moovie.tv.data.home.PinnedGenre
+import fr.moovie.tv.data.watch.HistoryEntry
+import fr.moovie.tv.shared.maintenantMs
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -165,5 +169,56 @@ class SyncEngineTest {
 
     private companion object {
         val EMPTY = ImportReport(0, 0, 0, 0, 0, 0)
+    }
+
+    /**
+     * L'horloge prend acte de **toutes** les dates comparées entre appareils.
+     * L'historique et les profils y échappaient : un retrait fait juste après
+     * avoir lu un appareil en avance pouvait alors porter une date antérieure
+     * à la décision qu'il corrigeait, et perdre la fusion.
+     */
+    @Test
+    fun `l horloge observe l historique et les profils`() {
+        val ahead = maintenantMs() + 60 * 60_000L
+        val cases = mapOf(
+            "historyRemovedAt" to MoovieBackup(
+                profiles = listOf(BackupProfile(id = "p", historyRemovedAt = mapOf("movie:1" to ahead))),
+            ),
+            "history.watchedAt" to MoovieBackup(
+                profiles = listOf(
+                    BackupProfile(
+                        id = "p",
+                        history = listOf(HistoryEntry(key = "movie:1", tmdbId = 1, isTv = false, watchedAt = ahead)),
+                    ),
+                ),
+            ),
+            "profilesRemovedAt" to MoovieBackup(profilesRemovedAt = mapOf("p" to ahead)),
+            "profile.createdAt" to MoovieBackup(profiles = listOf(BackupProfile(id = "p", createdAt = ahead))),
+            "homeLayoutUpdatedAt" to MoovieBackup(
+                profiles = listOf(BackupProfile(id = "p", homeLayoutUpdatedAt = ahead)),
+            ),
+            "homeGenresRemovedAt" to MoovieBackup(
+                profiles = listOf(BackupProfile(id = "p", homeGenresRemovedAt = mapOf("movie:28" to ahead))),
+            ),
+            "homeLayout.pinnedAt" to MoovieBackup(
+                profiles = listOf(
+                    BackupProfile(
+                        id = "p",
+                        homeLayout = listOf(
+                            HomeLayoutEntry.of(PinnedGenre(isTv = false, genreId = 28, name = "Action"), pinnedAt = ahead),
+                        ),
+                    ),
+                ),
+            ),
+        )
+        try {
+            cases.forEach { (field, backup) ->
+                MoovieClock.reset()
+                observeTimestamps(backup)
+                assertTrue(MoovieClock.now() > ahead, "$field n'est pas observé par l'horloge")
+            }
+        } finally {
+            MoovieClock.reset()
+        }
     }
 }

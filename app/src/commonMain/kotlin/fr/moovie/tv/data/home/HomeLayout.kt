@@ -1,6 +1,12 @@
 package fr.moovie.tv.data.home
 
+import kotlinx.serialization.KSerializer
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.encoding.Decoder
+import kotlinx.serialization.encoding.Encoder
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonDecoder
 
 /**
  * Nature d'une rangée de l'accueil.
@@ -76,18 +82,76 @@ data class HomeLayoutEntry(
     val kind: HomeRowKind,
     val genre: PinnedGenre? = null,
     val visible: Boolean = true,
+    /**
+     * Instant de l'épinglage, pour un genre ([MoovieClock][fr.moovie.tv.data.sync.MoovieClock]).
+     *
+     * C'est ce qui le rend comparable à un retrait venu d'ailleurs
+     * ([HomeLayoutState.genresRemovedAt]) : un genre épinglé avant le retrait
+     * est enterré, un genre réépinglé après revient. 0 sur une donnée d'avant,
+     * qui ne gagne donc contre aucun retrait daté.
+     */
+    val pinnedAt: Long = 0,
 ) {
     /** Identifiant d'une entrée dans la disposition — sert d'ancre et de cible. */
     val id: String get() = genre?.let { "${HomeRowKind.GENRE.name}:${it.key}" } ?: kind.name
 
     companion object {
-        fun of(genre: PinnedGenre) = HomeLayoutEntry(HomeRowKind.GENRE, genre)
+        fun of(genre: PinnedGenre, pinnedAt: Long = 0) =
+            HomeLayoutEntry(HomeRowKind.GENRE, genre, pinnedAt = pinnedAt)
     }
 }
 
-/** Ce qui est écrit dans le magasin. Enveloppé pour pouvoir gagner un champ. */
+/**
+ * Lit une liste d'entrées **entrée par entrée**, en écartant celles qu'on ne
+ * comprend pas.
+ *
+ * `ignoreUnknownKeys` ne protège pas d'une valeur d'énumération inconnue : un
+ * fichier écrit par une version qui ajoute une rangée faisait échouer le
+ * décodage de **tout** le fichier. La synchro ignorait alors l'appareil en
+ * silence, et après un retour en arrière le magasin local retombait sur la
+ * disposition par défaut. Une rangée qu'on ne sait pas dessiner ne vaut pas
+ * qu'on perde le reste : elle est ignorée, et [mergeHomeLayout] la rajoutera
+ * en fin le jour où la version qui la connaît relira le magasin.
+ */
+object LenientHomeLayoutSerializer : KSerializer<List<HomeLayoutEntry>> {
+    private val delegate = ListSerializer(HomeLayoutEntry.serializer())
+    override val descriptor = delegate.descriptor
+
+    override fun serialize(encoder: Encoder, value: List<HomeLayoutEntry>) =
+        delegate.serialize(encoder, value)
+
+    override fun deserialize(decoder: Decoder): List<HomeLayoutEntry> {
+        val json = decoder as? JsonDecoder ?: return delegate.deserialize(decoder)
+        val array = json.decodeJsonElement() as? JsonArray ?: return emptyList()
+        return array.mapNotNull { element ->
+            runCatching { json.json.decodeFromJsonElement(HomeLayoutEntry.serializer(), element) }
+                .getOrNull()
+        }
+    }
+}
+
+/**
+ * La disposition **datée** : ce qui est écrit dans le magasin et ce qui voyage
+ * dans une sauvegarde.
+ *
+ * Sans date, la fusion ne pouvait que donner raison au fichier : l'ordre distant
+ * s'imposait à chaque synchro, et un genre désépinglé ici revenait tant qu'un
+ * autre appareil l'avait encore. Même défaut, même remède que pour les « vus »
+ * (voir `TombstoneMergeTest`) : la décision la plus récente gagne, et un retrait
+ * est une décision.
+ *
+ * Les champs ajoutés ont tous une valeur par défaut : un magasin ou un fichier
+ * d'avant se lit à 0, c'est-à-dire « ne sait rien dater ».
+ */
 @Serializable
-internal data class StoredLayout(val entries: List<HomeLayoutEntry> = emptyList())
+data class HomeLayoutState(
+    @Serializable(with = LenientHomeLayoutSerializer::class)
+    val entries: List<HomeLayoutEntry> = emptyList(),
+    /** Dernière décision locale sur l'ordre ou la visibilité. 0 = jamais datée. */
+    val updatedAt: Long = 0,
+    /** Clé de genre ([PinnedGenre.key]) vers l'instant de son désépinglage. */
+    val genresRemovedAt: Map<String, Long> = emptyMap(),
+)
 
 /** Disposition d'une installation qui n'a jamais rien réorganisé. */
 val defaultHomeLayout: List<HomeLayoutEntry>
@@ -121,23 +185,45 @@ fun mergeHomeLayout(stored: List<HomeLayoutEntry>?): List<HomeLayoutEntry> {
 /**
  * Fusionne la disposition d'une sauvegarde avec celle de l'appareil.
  *
- * L'ordre ne se fusionne pas : deux dispositions rangent les mêmes rangées
- * différemment, et il n'existe aucun ordre « moyen » qui ait du sens. Celui du
- * fichier l'emporte donc, comme pour les réglages.
+ * **L'ordre et la visibilité** ne se fusionnent pas : deux dispositions rangent
+ * les mêmes rangées différemment, et il n'existe aucun ordre « moyen » qui ait
+ * du sens. C'est donc la disposition **la plus récemment modifiée** qui
+ * l'emporte en bloc, et à égalité (deux zéros, donc des données d'avant) celle
+ * de l'appareil : un fichier qui ne sait pas dater son ordre ne doit pas
+ * l'imposer à chaque synchro.
  *
- * Ce qui se fusionne, ce sont les **genres épinglés** : ce sont du contenu, pas
- * une mise en page. Ceux que l'appareil a en propre se rajoutent en fin plutôt
- * que de disparaître — le mode fusion promet que rien n'est perdu.
+ * **Les genres épinglés**, eux, se fusionnent un par un : ce sont du contenu.
+ * Un genre survit s'il a été épinglé (le plus tard des deux côtés) au moins
+ * aussi tard que son dernier retrait connu. Sans date de part et d'autre, on
+ * refait l'union d'autrefois. Ceux que seule l'autre disposition porte se
+ * rajoutent en fin : le mode fusion promet que rien n'est perdu.
  */
-fun mergeHomeLayouts(
-    current: List<HomeLayoutEntry>,
-    incoming: List<HomeLayoutEntry>,
-): List<HomeLayoutEntry> {
-    val known = incoming.mapTo(mutableSetOf()) { it.id }
-    val kept = current.filter { it.kind == HomeRowKind.GENRE && it.id !in known }
+fun mergeHomeLayouts(current: HomeLayoutState, incoming: HomeLayoutState): HomeLayoutState {
+    val removedAt = stampUnion(current.genresRemovedAt, incoming.genresRemovedAt)
+    val newer = if (incoming.updatedAt > current.updatedAt) incoming else current
+    val older = if (newer === incoming) current else incoming
 
-    return mergeHomeLayout(incoming + kept)
+    val olderPins = older.entries.filter { it.genre != null }.associate { it.id to it.pinnedAt }
+    fun alive(entry: HomeLayoutEntry): Boolean {
+        val genre = entry.genre ?: return true
+        return entry.pinnedAt >= (removedAt[genre.key] ?: 0L)
+    }
+
+    val fromNewer = newer.entries
+        .map { e -> if (e.genre == null) e else e.copy(pinnedAt = maxOf(e.pinnedAt, olderPins[e.id] ?: 0L)) }
+    val newerIds = fromNewer.mapTo(mutableSetOf()) { it.id }
+    val fromOlder = older.entries.filter { it.kind == HomeRowKind.GENRE && it.id !in newerIds }
+
+    return HomeLayoutState(
+        entries = mergeHomeLayout((fromNewer + fromOlder).filter(::alive)),
+        updatedAt = maxOf(current.updatedAt, incoming.updatedAt),
+        genresRemovedAt = removedAt,
+    )
 }
+
+/** Union de deux tables d'horodatage : la plus récente date pour chaque clé. */
+private fun stampUnion(a: Map<String, Long>, b: Map<String, Long>): Map<String, Long> =
+    (a.keys + b.keys).associateWith { maxOf(a[it] ?: 0L, b[it] ?: 0L) }
 
 /**
  * Insère [entry] **avant** ou **après** l'ancre [anchorId].
