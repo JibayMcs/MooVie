@@ -10,11 +10,13 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
@@ -233,6 +235,17 @@ fun PlayerSourcesDialog(
     val focusIndex = rows.indexOfFirst { it is PickerRow.Item && it.entry.current }
         .takeIf { it >= 0 }
         ?: rows.indexOfFirst { it is PickerRow.Item }
+    // La liste est bornée à 420 dp : sur un long catalogue, la source en cours peut
+    // tomber hors de l'écran, donc non composée, et un `requestFocus` sur une ligne
+    // absente échoue en silence (la télécommande reste sans focus). On ouvre la liste
+    // directement sur elle, en gardant l'en-tête de sa langue au-dessus quand il précède.
+    val listState = rememberLazyListState(
+        initialFirstVisibleItemIndex = when {
+            focusIndex <= 0 -> 0
+            rows[focusIndex - 1] is PickerRow.Header -> focusIndex - 1
+            else -> focusIndex
+        },
+    )
 
     Dialog(onDismissRequest = onDismiss) {
         Column(
@@ -268,6 +281,7 @@ fun PlayerSourcesDialog(
             }
 
             LazyColumn(
+                state = listState,
                 modifier = Modifier.heightIn(max = 420.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
                 contentPadding = PaddingValues(vertical = 4.dp),
@@ -297,9 +311,28 @@ fun PlayerSourcesDialog(
                 }
             }
         }
+        // Dans le contenu du Dialog : sa fenêtre se compose après l'appelant, et un
+        // effet lancé dehors pouvait demander le focus avant que la ligne existe.
+        LaunchedEffect(Unit) {
+            if (focusIndex < 0) return@LaunchedEffect
+            // Après la première mise en page, filet si la ligne visée n'est pas
+            // affichée (liste déjà déplacée) : la ramener à l'écran.
+            withFrameNanos { }
+            if (listState.layoutInfo.visibleItemsInfo.none { it.index == focusIndex }) {
+                listState.scrollToItem(focusIndex)
+            }
+            // La ligne n'est attachée qu'après une passe de mise en page : quelques
+            // images de tolérance plutôt qu'un essai unique dont l'échec est avalé.
+            repeat(FOCUS_ESSAIS) {
+                withFrameNanos { }
+                if (runCatching { firstFocus.requestFocus() }.isSuccess) return@LaunchedEffect
+            }
+        }
     }
-    LaunchedEffect(Unit) { runCatching { firstFocus.requestFocus() } }
 }
+
+/** Nombre d'images pendant lesquelles on retente de poser le focus à l'ouverture. */
+private const val FOCUS_ESSAIS = 5
 
 /**
  * Une source : hébergeur (et rang), puis la ligne de détail. La source en cours

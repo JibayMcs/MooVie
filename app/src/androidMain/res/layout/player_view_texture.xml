@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Surface vidéo en TextureView, pour l'option « Vidéo compatible ambiance
+  lumineuse ». Par défaut la PlayerView est construite par code avec une
+  SurfaceView, dont le plan vidéo matériel échappe à la capture d'écran sur
+  certaines box. Media3 1.4.1 ne règle le type de surface que par XML.
+
+  Le contrôleur est désactivé : l'overlay Compose remplace les commandes
+  intégrées, comme dans la variante par défaut.
+-->
+<androidx.media3.ui.PlayerView xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    app:surface_type="texture_view"
+    app:use_controller="false" />

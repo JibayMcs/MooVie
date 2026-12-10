@@ -1,7 +1,6 @@
 package fr.moovie.tv.ui.player
 
 import android.graphics.Color
-import android.net.Uri
 import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.SubtitleView
 import fr.moovie.tv.core.subtitles.model.SubtitleBackdrop
@@ -9,8 +8,6 @@ import fr.moovie.tv.core.subtitles.model.SubtitleStyle
 import fr.moovie.tv.core.subtitles.model.toOpaqueArgb
 import androidx.media3.common.C
 import androidx.media3.common.Format
-import androidx.media3.common.MimeTypes
-import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
@@ -200,18 +197,11 @@ internal class ExoPlayerController(private val player: Player) : MooviePlayerCon
         val position = player.currentPosition
         val wasPlaying = player.playWhenReady
 
-        val configurations = path?.let {
-            listOf(
-                MediaItem.SubtitleConfiguration.Builder(Uri.fromFile(java.io.File(it)))
-                    .setMimeType(MimeTypes.APPLICATION_SUBRIP)
-                    .setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
-                    // Marqueur pour retrouver *notre* piste parmi celles du flux :
-                    // le drapeau « par défaut » ne suffit pas, ExoPlayer lui
-                    // préfère volontiers une piste intégrée (du CEA-608, ici).
-                    .setId(EXTERNAL_SUBTITLE_ID)
-                    .build(),
-            )
-        }.orEmpty()
+        // Les sous-titres du flux restent : seul le fichier externe change.
+        val configurations = configurationsAvecExterne(
+            current.localConfiguration?.subtitleConfigurations.orEmpty(),
+            path,
+        )
 
         player.setMediaItem(current.buildUpon().setSubtitleConfigurations(configurations).build())
 

@@ -64,6 +64,7 @@ fun SettingsScreen(
     val playerClock by viewModel.playerClock.collectAsStateWithLifecycle()
     val trailerAutoplay by viewModel.trailerAutoplay.collectAsStateWithLifecycle()
     val trailerSound by viewModel.trailerSound.collectAsStateWithLifecycle()
+    val ambientCompatibleVideo by viewModel.ambientCompatibleVideo.collectAsStateWithLifecycle()
     val updatePrereleases by viewModel.updatePrereleases.collectAsStateWithLifecycle()
     val hideHistoryWidgets by viewModel.hideHistoryWidgets.collectAsStateWithLifecycle()
     val splashAnimation by viewModel.splashAnimation.collectAsStateWithLifecycle()
@@ -83,6 +84,8 @@ fun SettingsScreen(
         playerClock = playerClock,
         trailerAutoplay = trailerAutoplay,
         trailerSound = trailerSound,
+        ambientCompatibleVideo = ambientCompatibleVideo,
+        onSetAmbientCompatibleVideo = viewModel::setAmbientCompatibleVideo,
         hideHistoryWidgets = hideHistoryWidgets,
         splashAnimation = splashAnimation,
         updateCheck = updateCheck,

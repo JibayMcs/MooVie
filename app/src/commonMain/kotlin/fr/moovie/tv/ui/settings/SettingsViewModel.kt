@@ -67,6 +67,13 @@ class SettingsViewModel : ViewModel() {
         viewModelScope.launch { repo.setTrailerSound(value) }
     }
 
+    val ambientCompatibleVideo: StateFlow<Boolean> =
+        repo.ambientCompatibleVideo.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+
+    fun setAmbientCompatibleVideo(value: Boolean) {
+        viewModelScope.launch { repo.setAmbientCompatibleVideo(value) }
+    }
+
     val updatePrereleases: StateFlow<Boolean> =
         repo.updatePrereleases.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
 

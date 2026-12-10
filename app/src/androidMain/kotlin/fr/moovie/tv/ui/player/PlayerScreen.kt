@@ -14,8 +14,8 @@ import fr.moovie.tv.ui.remote.CastFailureDialog
 import fr.moovie.tv.ui.remote.CastTarget
 import fr.moovie.tv.ui.remote.CastTargetDialog
 import android.app.Activity
-import android.net.Uri
 import android.os.SystemClock
+import android.view.LayoutInflater
 import android.view.ViewGroup
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -43,14 +43,17 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -64,8 +67,6 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
-import androidx.media3.common.MediaItem
-import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.Tracks
@@ -86,6 +87,7 @@ import fr.moovie.tv.resources.player_pause
 import fr.moovie.tv.resources.player_notification_channel
 import fr.moovie.tv.resources.player_pip
 import fr.moovie.tv.resources.player_play
+import fr.moovie.tv.resources.player_source_failed
 import fr.moovie.tv.resources.player_source_reverted
 import org.jetbrains.compose.resources.stringResource
 import fr.moovie.tv.ui.navigation.AltSource
@@ -93,7 +95,6 @@ import fr.moovie.tv.ui.player.QualityChoice
 import fr.moovie.tv.ui.player.qualityOptions
 import fr.moovie.tv.ui.player.qualitySection
 import fr.moovie.tv.ui.player.bestDownloadStream
-import fr.moovie.tv.ui.player.resolveAlternative
 import fr.moovie.tv.ui.format.formatNowDateTime
 import fr.moovie.tv.core.player.matchAudioTrack
 import fr.moovie.tv.data.intro.IntroDbRepository
@@ -106,6 +107,7 @@ import fr.moovie.tv.data.watch.shouldSaveProgress
 import fr.moovie.tv.exit.AppExit
 import fr.moovie.tv.data.watch.nextUpEntry
 import fr.moovie.tv.ui.components.MoovieScreensaver
+import fr.moovie.tv.R
 import fr.moovie.tv.ui.intro.ReportMarkingBanner
 import fr.moovie.tv.ui.intro.ReportSegmentViewModel
 import fr.moovie.tv.ui.intro.ReportStep
@@ -148,6 +150,26 @@ private val RETOUR_KEYS = setOf(Key.Back, Key.Escape)
 
 /** Flèches du mode « seek » barre masquée : elles sautent au lieu de réveiller. */
 private val QUICK_SEEK_KEYS = setOf(Key.DirectionLeft, Key.DirectionRight)
+
+/** Flèches verticales : elles ne sautent jamais, voir [playerArrowAction]. */
+private val VERTICAL_KEYS = setOf(Key.DirectionUp, Key.DirectionDown)
+
+/** Aiguillage d'une flèche ([playerArrowAction]) ; null pour toute autre touche. */
+private fun Key.arrowAction(
+    controlsVisible: Boolean,
+    anyFocused: Boolean,
+    touchUi: Boolean,
+): PlayerArrowAction? = when (this) {
+    in QUICK_SEEK_KEYS -> playerArrowAction(horizontal = true, controlsVisible, anyFocused, touchUi)
+    in VERTICAL_KEYS -> playerArrowAction(horizontal = false, controlsVisible, anyFocused, touchUi)
+    else -> null
+}
+
+/** Tentatives pour donner le focus au bouton Lecture, voir `focusPlay`. */
+private const val PLAY_FOCUS_ATTEMPTS = 6
+
+/** Intervalle entre deux tentatives : quelques images à 60 Hz. */
+private const val PLAY_FOCUS_RETRY_MS = 50L
 
 /**
  * Touches qui basculent lecture/pause, **quel que soit l'état de la barre**.
@@ -211,8 +233,87 @@ private const val REPORT_FINE_STEP_MS = 1_000L
  */
 private const val SCRUB_COMMIT_MS = 700L
 
+/**
+ * Entrée du lecteur. Lit d'abord le réglage « Vidéo compatible ambiance
+ * lumineuse » : la vue vidéo en dépend (SurfaceView ou TextureView), et elle ne
+ * doit être créée qu'une fois, avec la bonne. Tant que le réglage n'est pas lu,
+ * on ne compose qu'un fond noir, le corps du lecteur n'existe pas encore.
+ *
+ * Le réglage est donc figé pour toute la durée de la lecture : il s'appliquera
+ * à la suivante.
+ */
 @Composable
 fun PlayerScreen(
+    streamUrl: String,
+    headers: Map<String, String> = emptyMap(),
+    audioLanguage: String? = null,
+    mediaKey: String = "",
+    subtitles: Map<String, String> = emptyMap(),
+    title: String = "",
+    subtitle: String = "",
+    nextSeason: Int = 0,
+    nextEpisode: Int = 0,
+    updateVersion: String? = null,
+    onUpdateSelected: () -> Unit = {},
+    posterUrl: String = "",
+    startAtMs: Long = 0,
+    expectedMinutes: Int = 0,
+    sourceUrl: String = "",
+    hoster: String = "",
+    language: String = "",
+    alternatives: List<AltSource> = emptyList(),
+    sourceLinks: List<EmbedLink> = emptyList(),
+    sourceHeights: Map<String, Int> = emptyMap(),
+    sourceDead: Set<String> = emptySet(),
+    onBack: () -> Unit,
+    onCastStarted: () -> Unit = {},
+    onNextEpisode: (tmdbId: Int, season: Int, episode: Int) -> Unit = { _, _, _ -> },
+    onPrefetchNext: () -> Unit = {},
+    onPlaybackFailed: () -> Unit = onBack,
+) {
+    val settings = remember { SettingsRepository() }
+    val ambientCompatibleVideo by produceState<Boolean?>(initialValue = null) {
+        value = settings.ambientCompatibleVideo.first()
+    }
+    val ambient = ambientCompatibleVideo
+    if (ambient == null) {
+        Box(Modifier.fillMaxSize().background(Color.Black))
+    } else {
+        PlayerScreenContent(
+            streamUrl = streamUrl,
+            headers = headers,
+            audioLanguage = audioLanguage,
+            mediaKey = mediaKey,
+            subtitles = subtitles,
+            title = title,
+            subtitle = subtitle,
+            nextSeason = nextSeason,
+            nextEpisode = nextEpisode,
+            updateVersion = updateVersion,
+            onUpdateSelected = onUpdateSelected,
+            posterUrl = posterUrl,
+            startAtMs = startAtMs,
+            expectedMinutes = expectedMinutes,
+            sourceUrl = sourceUrl,
+            hoster = hoster,
+            language = language,
+            alternatives = alternatives,
+            sourceLinks = sourceLinks,
+            sourceHeights = sourceHeights,
+            sourceDead = sourceDead,
+            onBack = onBack,
+            onCastStarted = onCastStarted,
+            onNextEpisode = onNextEpisode,
+            onPrefetchNext = onPrefetchNext,
+            onPlaybackFailed = onPlaybackFailed,
+            ambientCompatibleVideo = ambient,
+        )
+    }
+}
+
+/** Corps du lecteur, une fois le réglage vidéo connu. Voir [PlayerScreen]. */
+@Composable
+private fun PlayerScreenContent(
     streamUrl: String,
     headers: Map<String, String> = emptyMap(),
     /** Piste audio préférée (ISO 639-1) d'un manifeste multi-pistes ; null = défaut du flux. */
@@ -257,6 +358,8 @@ fun PlayerScreen(
     onPrefetchNext: () -> Unit = {},
     /** Le flux a cassé en lecture : rend la main à la cascade de sources. */
     onPlaybackFailed: () -> Unit = onBack,
+    /** Réglage « Vidéo compatible ambiance lumineuse » : TextureView plutôt que SurfaceView. */
+    ambientCompatibleVideo: Boolean,
 ) {
     val context = LocalContext.current
     // Lu une fois : `isTouchUi` est un CompositionLocal, illisible depuis un
@@ -277,11 +380,22 @@ fun PlayerScreen(
     // de `Referer`. La fabrique est mutable et ses propriétés s'appliquent aux
     // sources de données créées **ensuite** — les poser avant de monter le
     // nouveau média suffit, sans reconstruire le lecteur.
+    // Retenue une fois pour toutes (le lecteur la tient) : ses en-têtes sont
+    // reposés à chaque flux ouvert ou remonté, jamais pris au premier affichage.
     val httpFactory = remember {
         DefaultHttpDataSource.Factory().apply {
             if (headers.isNotEmpty()) setDefaultRequestProperties(headers)
         }
     }
+    // Lus par des effets qui survivent à un changement de média (sortie du
+    // lecteur, boucle de suivi) : la valeur du moment, pas celle du premier
+    // affichage. Sans effet tant qu'Android recrée l'écran à chaque épisode,
+    // mais c'est exactement le défaut du desktop, qui ne le recrée pas.
+    val mediaKeyCourante by rememberUpdatedState(mediaKey)
+    val titreCourant by rememberUpdatedState(title)
+    val sousTitreCourant by rememberUpdatedState(subtitle)
+    val afficheCourante by rememberUpdatedState(posterUrl)
+    val onPrefetchNextCourant by rememberUpdatedState(onPrefetchNext)
     val player = remember {
         ExoPlayer.Builder(context)
             // Tampon borné pour une box à 2 Go : le défaut (50 s, jusqu'à
@@ -366,8 +480,17 @@ fun PlayerScreen(
 
     // Surface vidéo seule : le contrôleur intégré est remplacé par l'overlay
     // Compose, et la vue ne doit pas capter le focus du D-pad.
+    //
+    // Une seule vue, créée avec le bon type de surface : le réglage est connu
+    // avant la composition du corps (voir PlayerScreen). Avec la TextureView, la
+    // vue vient du layout XML (Media3 1.4.1 ne règle le type de surface que là).
     val playerView = remember {
-        PlayerView(context).apply {
+        val vue = if (ambientCompatibleVideo) {
+            LayoutInflater.from(context).inflate(R.layout.player_view_texture, null) as PlayerView
+        } else {
+            PlayerView(context)
+        }
+        vue.apply {
             this.player = player
             useController = false
             isFocusable = false
@@ -394,7 +517,7 @@ fun PlayerScreen(
      * défaut à corriger d'office — et il se fait au pincement, comme partout.
      */
     var zoomToFill by remember { mutableStateOf(false) }
-    LaunchedEffect(zoomToFill) {
+    LaunchedEffect(zoomToFill, playerView) {
         playerView.resizeMode = if (zoomToFill) {
             AspectRatioFrameLayout.RESIZE_MODE_ZOOM
         } else {
@@ -577,34 +700,28 @@ fun PlayerScreen(
         activityTick++
     }
 
+    // Sous-titres en ligne : le fichier chargé (déjà recalé). Déclaré avant les
+    // remontages de média, qui doivent le remettre (voir [remonterFlux]).
+    val subsViewModel: PlayerSubtitlesViewModel = viewModel()
+    val subsState by subsViewModel.state.collectAsStateWithLifecycle()
+    val subsFile by subsViewModel.file.collectAsStateWithLifecycle()
+
     // Prépare le média (avec sous-titres externes) et reprend à la position sauvée.
     LaunchedEffect(streamUrl) {
         player.stop()
         player.clearMediaItems()
+        // Les en-têtes de **ce** flux : la fabrique est retenue une fois pour
+        // toutes, et ceux du premier flux ne valent pas pour un autre hébergeur.
+        httpFactory.setDefaultRequestProperties(headers)
         // Simple préférence : un choix manuel de piste (override) la devance.
         // Écrite à chaque flux, null compris : le lecteur est réutilisé d'un
         // média à l'autre, et sans cela la langue du flux précédent (VO « en »)
         // resterait sur le suivant.
         player.applyPreferredAudioLanguage(audioLanguage)
 
-        val subConfigs = subtitles.mapNotNull { (lang, url) ->
-            if (url.isBlank()) return@mapNotNull null
-            MediaItem.SubtitleConfiguration.Builder(Uri.parse(url))
-                .setMimeType(
-                    if (url.endsWith(".srt", true)) {
-                        MimeTypes.APPLICATION_SUBRIP
-                    } else {
-                        MimeTypes.TEXT_VTT
-                    },
-                )
-                .setLanguage(lang)
-                .build()
-        }
-        val item = MediaItem.Builder()
-            .setUri(streamUrl)
-            .setSubtitleConfigurations(subConfigs)
-            .build()
-        player.setMediaItem(item)
+        // Pas de fichier externe à l'ouverture : il n'arrive qu'ensuite, par
+        // l'effet `subsFile`, qui le charge lui-même.
+        player.setMediaItem(mediaItemPour(streamUrl, subtitles, fichierExterne = null))
 
         // Une position imposée prime sur le magasin : elle vient d'un autre
         // appareil, qui sait mieux que celui-ci où en est le spectateur.
@@ -632,10 +749,118 @@ fun PlayerScreen(
     var fluxCourant by remember(streamUrl) {
         mutableStateOf(
             FluxEnCours(
-                PlayableStream(streamUrl, StreamFormat.UNKNOWN, headers, audioLanguage = audioLanguage),
+                PlayableStream(
+                    streamUrl,
+                    StreamFormat.UNKNOWN,
+                    headers,
+                    // Ses sous-titres annexes : un retour à ce flux doit les remettre.
+                    subtitleUrls = subtitles,
+                    audioLanguage = audioLanguage,
+                ),
                 activeSource,
             ),
         )
+    }
+
+    // ── Changer de source ────────────────────────────────────────────────
+    //
+    // Le menu Paramètres ouvre la liste de **toutes** les sources du titre. Le
+    // choix résout la source comme la fiche le fait, puis remonte le média en
+    // gardant la position. Le flux d'origine continue de jouer pendant la
+    // résolution : la position se lit donc au moment de la bascule, pas avant.
+    var switchingUrl by remember(streamUrl) { mutableStateOf<String?>(null) }
+    var switchFailed by remember(streamUrl) { mutableStateOf(false) }
+    val basculeGarde = remember(streamUrl) { BasculeGarde() }
+    // Bascule pas encore validée par la lecture : une erreur dans la fenêtre la défait.
+    // Close dès que le nouveau flux a réellement joué (voir l'effet ci-dessous).
+    var basculeEnVerif by remember(streamUrl) { mutableStateOf<BasculeEnVerif?>(null) }
+    var basculeRepli by remember(streamUrl) { mutableStateOf(false) }
+    // Échec d'une bascule demandée par le menu Qualité : `switchFailed` n'est lu
+    // que par la modale des sources, qui n'est pas ouverte dans ce cas. Sans ce
+    // mot à l'écran, le choix restait sans effet et sans explication.
+    var echecQualite by remember(streamUrl) { mutableStateOf(false) }
+
+    // Changer d'épisode, c'est changer de flux : une résolution encore en vol pour
+    // l'épisode précédent ne doit ni remonter sur le lecteur, ni servir de repli.
+    DisposableEffect(streamUrl) {
+        onDispose { basculeGarde.annule() }
+    }
+
+    /**
+     * **Le seul remontage d'un flux déjà ouvert** : changement de qualité,
+     * bascule de source, retour au flux précédent.
+     *
+     * Un `MediaItem` neuf ne garde rien de l'ancien : les sous-titres du flux et
+     * le fichier externe chargé y sont donc remis ici, faute de quoi ils
+     * disparaissaient à chaque changement de source alors que le menu les disait
+     * toujours actifs.
+     */
+    fun remonterFlux(stream: PlayableStream, atMs: Long) {
+        httpFactory.setDefaultRequestProperties(stream.headers)
+        // La langue du nouveau flux, null compris : celle du flux d'origine ne
+        // vaut pas pour une autre source.
+        player.applyPreferredAudioLanguage(stream.audioLanguage)
+        player.setMediaItem(mediaItemPour(stream.url, stream.subtitleUrls, subsFile))
+        player.prepare()
+        player.seekTo(atMs.coerceAtLeast(0L))
+        player.playWhenReady = true
+    }
+
+    /**
+     * Bascule vers [link]. [qualite] : le choix du menu Qualité qui l'a
+     * demandée, retenu seulement si la bascule aboutit.
+     *
+     * Les deux portes (modale des sources, menu Qualité) passent par ici, donc
+     * par la même garde : la dernière demande l'emporte, quelle que soit celle qui
+     * finit de résoudre en premier, et un flux qui casse juste après ramène au
+     * précédent au lieu de renvoyer à la cascade.
+     */
+    fun switchSource(link: EmbedLink, qualite: QualityChoice? = null) {
+        if (link.url == activeSource.url) {
+            dialog = null
+            return
+        }
+        val jeton = basculeGarde.ouvre()
+        switchingUrl = link.url
+        switchFailed = false
+        echecQualite = false
+        qualityScope.launch {
+            val stream = resoudreBascule(link, expectedMinutes.takeIf { it > 0 })
+            // Un choix plus récent, ou la fermeture de la modale, a remplacé celui-ci.
+            if (!basculeGarde.estCourant(jeton)) return@launch
+            switchingUrl = null
+            // Échec : le flux en cours continue, et la modale le dit.
+            if (stream == null) {
+                switchFailed = true
+                // Venue du menu Qualité, la demande n'a pas de modale pour le dire.
+                if (qualite != null) echecQualite = true
+                return@launch
+            }
+            val avant = player.currentPosition
+            val at = positionApresBascule(avant, player.duration)
+            val precedent = fluxCourant
+            remonterFlux(stream, at)
+            fluxCourant = FluxEnCours(stream, link)
+            basculeEnVerif = BasculeEnVerif(precedent, positionMs = avant, debutMs = System.currentTimeMillis())
+            // La source qui joue : modale, menu Qualité et téléchargement la lisent.
+            activeSource = link
+            qualite?.let { quality = it }
+            dialog = null
+        }
+    }
+
+    /**
+     * Remonte le flux d'avant la bascule, à la position où l'on était. Appelé quand
+     * le nouveau flux casse dans la fenêtre : l'ancien était jouable, c'est lui qui
+     * reprend, et la cascade ne s'en mêle pas.
+     */
+    fun revenirAuFluxPrecedent(retour: BasculeEnVerif) {
+        basculeEnVerif = null
+        val prec = retour.precedent
+        remonterFlux(prec.stream, retour.positionMs)
+        fluxCourant = prec
+        activeSource = prec.source
+        basculeRepli = true
     }
 
     fun applyQuality(choice: QualityChoice) {
@@ -656,102 +881,16 @@ fun PlayerScreen(
             }
             is QualityChoice.Source -> {
                 val alt = alternatives.firstOrNull { it.url == choice.url } ?: return
-                qualityScope.launch {
-                    val stream = resolveAlternative(alt.url, alt.hoster, language)
-                    // Échec : on garde le flux en cours. On ne casse pas une
-                    // lecture qui marche pour une qualité qu'on n'a pas eue.
-                    if (stream == null || stream.url.isBlank()) return@launch
-                    val at = player.currentPosition
-                    httpFactory.setDefaultRequestProperties(stream.headers)
-                    // La langue de l'alternative, null compris : celle du flux
-                    // d'origine ne vaut pas pour une autre source.
-                    player.applyPreferredAudioLanguage(stream.audioLanguage)
-                    player.setMediaItem(MediaItem.fromUri(stream.url))
-                    player.prepare()
-                    if (at > 0) player.seekTo(at)
-                    player.playWhenReady = true
-                    // Une alternative garde la langue de l'écran, comme à sa résolution.
-                    val nouvelle = EmbedLink(url = alt.url, hoster = alt.hoster, language = language.ifBlank { null })
-                    fluxCourant = FluxEnCours(stream, nouvelle)
-                    // La source qui joue : modale, menu Qualité et téléchargement la lisent.
-                    activeSource = nouvelle
-                    quality = choice
-                }
+                // Une alternative garde la langue de l'écran, comme à sa résolution.
+                // Même chemin qu'un choix dans la modale : garde, vérification de
+                // jouabilité, et repli sur le flux en cours s'il ne tient pas.
+                // Un échec laisse jouer ce qui marche, sans changer la qualité affichée.
+                switchSource(
+                    EmbedLink(url = alt.url, hoster = alt.hoster, language = language.ifBlank { null }),
+                    qualite = choice,
+                )
             }
         }
-    }
-
-    // ── Changer de source ────────────────────────────────────────────────
-    //
-    // Le menu Paramètres ouvre la liste de **toutes** les sources du titre. Le
-    // choix résout la source comme la fiche le fait, puis remonte le média en
-    // gardant la position. Le flux d'origine continue de jouer pendant la
-    // résolution : la position se lit donc au moment de la bascule, pas avant.
-    var switchingUrl by remember(streamUrl) { mutableStateOf<String?>(null) }
-    var switchFailed by remember(streamUrl) { mutableStateOf(false) }
-    val basculeGarde = remember(streamUrl) { BasculeGarde() }
-    // Bascule pas encore validée par la lecture : une erreur dans la fenêtre la défait.
-    // Close dès que le nouveau flux a réellement joué (voir l'effet ci-dessous).
-    var basculeEnVerif by remember(streamUrl) { mutableStateOf<BasculeEnVerif?>(null) }
-    var basculeRepli by remember(streamUrl) { mutableStateOf(false) }
-
-    // Changer d'épisode, c'est changer de flux : une résolution encore en vol pour
-    // l'épisode précédent ne doit ni remonter sur le lecteur, ni servir de repli.
-    DisposableEffect(streamUrl) {
-        onDispose { basculeGarde.annule() }
-    }
-
-    fun switchSource(link: EmbedLink) {
-        if (link.url == activeSource.url) {
-            dialog = null
-            return
-        }
-        val jeton = basculeGarde.ouvre()
-        switchingUrl = link.url
-        switchFailed = false
-        qualityScope.launch {
-            val stream = resoudreBascule(link, expectedMinutes.takeIf { it > 0 })
-            // Un choix plus récent, ou la fermeture de la modale, a remplacé celui-ci.
-            if (!basculeGarde.estCourant(jeton)) return@launch
-            switchingUrl = null
-            // Échec : le flux en cours continue, et la modale le dit.
-            if (stream == null) {
-                switchFailed = true
-                return@launch
-            }
-            val avant = player.currentPosition
-            val at = positionApresBascule(avant, player.duration)
-            val precedent = fluxCourant
-            httpFactory.setDefaultRequestProperties(stream.headers)
-            player.applyPreferredAudioLanguage(stream.audioLanguage)
-            player.setMediaItem(MediaItem.fromUri(stream.url))
-            player.prepare()
-            player.seekTo(at)
-            player.playWhenReady = true
-            fluxCourant = FluxEnCours(stream, link)
-            basculeEnVerif = BasculeEnVerif(precedent, positionMs = avant, debutMs = System.currentTimeMillis())
-            activeSource = link
-            dialog = null
-        }
-    }
-
-    /**
-     * Remonte le flux d'avant la bascule, à la position où l'on était. Appelé quand
-     * le nouveau flux casse dans la fenêtre : l'ancien était jouable, c'est lui qui
-     * reprend, et la cascade ne s'en mêle pas.
-     */
-    fun revenirAuFluxPrecedent(retour: BasculeEnVerif) {
-        basculeEnVerif = null
-        val prec = retour.precedent
-        httpFactory.setDefaultRequestProperties(prec.stream.headers)
-        player.applyPreferredAudioLanguage(prec.stream.audioLanguage)
-        player.setMediaItem(MediaItem.fromUri(prec.stream.url))
-        player.prepare()
-        player.seekTo(retour.positionMs)
-        player.playWhenReady = true
-        fluxCourant = prec
-        activeSource = prec.source
-        basculeRepli = true
     }
 
     // Le nouveau flux a joué : la bascule est validée, une erreur ultérieure n'est plus la sienne.
@@ -760,6 +899,13 @@ fun PlayerScreen(
         delay(500)
         while (!(player.isPlaying && player.currentPosition > 0)) delay(250)
         basculeEnVerif = null
+    }
+
+    LaunchedEffect(echecQualite) {
+        if (echecQualite) {
+            delay(BASCULE_REPLI_AFFICHAGE_MS)
+            echecQualite = false
+        }
     }
 
     LaunchedEffect(basculeRepli) {
@@ -818,12 +964,16 @@ fun PlayerScreen(
      * venait d'en sauter le générique.
      */
     fun markFinished() {
+        // La clé du média **qui joue** : la fonction est appelée depuis des
+        // écouteurs posés une fois pour toutes, qui survivent à un changement
+        // d'épisode quand l'écran n'est pas recréé.
+        val cle = mediaKeyCourante
         val duration = controller.durationMs()
-        if (mediaKey.isNotBlank() && duration > 0) {
+        if (cle.isNotBlank() && duration > 0) {
             // Rien n'est écrit pour une diffusion venue d'un autre compte : le
             // téléviseur n'est qu'un écran, l'historique appartient au téléphone.
-            if (!RemoteCast.isEphemeral(mediaKey)) {
-                exitScope.launch { progress.save(mediaKey, duration, duration) }
+            if (!RemoteCast.isEphemeral(cle)) {
+                exitScope.launch { progress.save(cle, duration, duration) }
             }
         }
         // La série doit rester dans « Reprendre la lecture » : l'entrée qu'on
@@ -831,7 +981,7 @@ fun PlayerScreen(
         // encore. Sans ce repère, finir un épisode faisait disparaître la série
         // du seul rail où l'on va voir où l'on en est.
         if (nextSeason > 0 && nextEpisode > 0) {
-            nextUpEntry(mediaKey, title, posterUrl.takeIf { it.isNotBlank() }, nextSeason, nextEpisode)
+            nextUpEntry(cle, title, posterUrl.takeIf { it.isNotBlank() }, nextSeason, nextEpisode)
                 ?.let { next -> exitScope.launch { progress.queueNext(next) } }
         }
     }
@@ -847,7 +997,8 @@ fun PlayerScreen(
 
     /** Écrit la reprise si la règle l'autorise. `urgent` : pause ou seek. */
     fun sauverReprise(urgent: Boolean) {
-        if (mediaKey.isBlank() || RemoteCast.isEphemeral(mediaKey)) return
+        val cle = mediaKeyCourante
+        if (cle.isBlank() || RemoteCast.isEphemeral(cle)) return
         val position = controller.positionMs()
         val maintenant = android.os.SystemClock.elapsedRealtime()
         val du = shouldSaveProgress(
@@ -861,7 +1012,7 @@ fun PlayerScreen(
         dernierSave[0] = position
         dernierSave[1] = maintenant
         val duration = controller.durationMs()
-        exitScope.launch { progress.save(mediaKey, position, duration) }
+        exitScope.launch { progress.save(cle, position, duration) }
     }
 
     // **La seule boucle de polling du lecteur** (500 ms). Elle nourrit :
@@ -889,16 +1040,16 @@ fun PlayerScreen(
             val maintenant = android.os.SystemClock.elapsedRealtime()
             if (RemoteNowPlaying.publishDue(dernierePub, maintenant)) {
                 dernierePub = maintenant
-                val identite = listOf(title, subtitle, posterUrl, mediaKey)
+                val identite = listOf(titreCourant, sousTitreCourant, afficheCourante, mediaKey)
                 val courant = base
                 base = if (courant != null && basePour == identite) {
                     courant
                 } else {
                     basePour = identite
                     NowPlaying(
-                        title = title,
-                        subtitle = subtitle,
-                        artwork = posterUrl,
+                        title = titreCourant,
+                        subtitle = sousTitreCourant,
+                        artwork = afficheCourante,
                         mediaKey = mediaKey,
                     )
                 }
@@ -932,7 +1083,7 @@ fun PlayerScreen(
                 // jusqu'ici en écran noir après le générique.
                 if (!prefetchAsked && duree > 0 && pos >= duree * PREFETCH_AT) {
                     prefetchAsked = true
-                    onPrefetchNext()
+                    onPrefetchNextCourant()
                 }
             }
             delay(500)
@@ -951,27 +1102,40 @@ fun PlayerScreen(
     // ── Intro / générique (TheIntroDB) ───────────────────────────────────────
     val pid = remember(mediaKey) { parseMediaKey(mediaKey) }
 
+    // Épisode suivant, tel que la fiche le connaît : il sait passer d'une saison
+    // à l'autre, là où « épisode + 1 » tomberait dans le vide en fin de saison.
+    // Null sur un film et sur le dernier épisode de la série.
+    val suivant = episodeSuivant(pid, nextSeason, nextEpisode)
+    val hasNextEpisode = suivant != null
+
+    /**
+     * **Le seul chemin vers la suite** : bouton « Suivant », générique passé,
+     * commande système, combo. Passer au suivant, c'est en avoir fini avec
+     * celui-ci (sans quoi les titres absents de TheIntroDB n'avaient aucun
+     * chemin vers « vu »). Sans suite, c'est la sortie du lecteur : ouvrir
+     * l'épisode d'après le dernier menait à une fiche sans épisode.
+     */
+    fun goToNextEpisode() {
+        markFinished()
+        if (suivant != null) {
+            onNextEpisode(suivant.tmdbId, suivant.season, suivant.episode)
+        } else {
+            onBack()
+        }
+    }
+
     // Commandes dans le volet et sur l'écran verrouillé. Sur téléphone
     // seulement : Android TV n'a pas de volet de notifications, la notification
     // y serait invisible et son seul effet serait d'exister.
     // Les deux commandes d'épisode, posées sur le relais : elles alimentent à la
     // fois les flèches de la notification et celles que le système dessine sur
     // l'écran verrouillé, les secondes ne lisant que la session.
-    val versEpisode: ((Int) -> () -> Unit) = { delta ->
-        {
-            pid?.let {
-                // Même règle qu'au bouton de la barre : passer au suivant, c'est
-                // en avoir fini avec celui-ci.
-                if (delta > 0) markFinished()
-                onNextEpisode(it.tmdbId, it.season, it.episode + delta)
-            }
-            Unit
-        }
-    }
-    LaunchedEffect(sessionPlayer, pid) {
-        sessionPlayer.onPrecedent =
-            versEpisode(-1).takeIf { pid?.isTv == true && (pid?.episode ?: 0) > 1 }
-        sessionPlayer.onSuivant = versEpisode(+1).takeIf { pid?.isTv == true }
+    // Relancé quand la suite change : la commande capture l'épisode visé.
+    LaunchedEffect(sessionPlayer, pid, suivant) {
+        sessionPlayer.onPrecedent = pid
+            ?.takeIf { it.isTv && it.episode > 1 }
+            ?.let { p -> { onNextEpisode(p.tmdbId, p.season, p.episode - 1) } }
+        sessionPlayer.onSuivant = { goToNextEpisode() }.takeIf { pid?.isTv == true }
     }
 
     PlayerMediaNotification(
@@ -1114,8 +1278,10 @@ fun PlayerScreen(
             // d'état de répondre.
             val position = runCatching { controller.positionMs() }.getOrDefault(0L)
             val duration = runCatching { controller.durationMs() }.getOrDefault(0L)
-            if (mediaKey.isNotBlank() && position > 0 && !RemoteCast.isEphemeral(mediaKey)) {
-                exitScope.launch { progress.save(mediaKey, position, duration) }
+            // La clé du média **qui joue**, pas celle du premier affichage.
+            val cle = mediaKeyCourante
+            if (cle.isNotBlank() && position > 0 && !RemoteCast.isEphemeral(cle)) {
+                exitScope.launch { progress.save(cle, position, duration) }
             }
             playerView.player = null
             mediaSession.release()
@@ -1155,6 +1321,28 @@ fun PlayerScreen(
     val playFocus = remember { FocusRequester() }
     val skipFocus = remember { FocusRequester() }
     val autoNextFocus = remember { FocusRequester() }
+    // Vrai quand un élément de l'écran détient le focus. Barre affichée, la
+    // couche de réveil n'est plus focalisable : faux veut alors dire que le
+    // focus s'est perdu, et qu'une flèche irait se chercher une cible seule
+    // (la barre de progression, en général — voir [PlayerArrowAction.FOCUS_PLAY]).
+    var anyFocused by remember { mutableStateOf(false) }
+
+    /**
+     * Donne le focus au bouton Lecture/Pause, en réessayant quelques images.
+     *
+     * Un seul `requestFocus` 60 ms après l'affichage ne suffisait pas toujours :
+     * la barre entre en glissant, la couche de réveil perd son focus dans la
+     * même image, et sur la box la demande pouvait échouer en silence. Le
+     * focus n'était alors nulle part — aucun bouton visiblement focalisé — et
+     * la première flèche le donnait à la barre de progression.
+     */
+    suspend fun focusPlay() {
+        repeat(PLAY_FOCUS_ATTEMPTS) {
+            runCatching { playFocus.requestFocus() }
+            delay(PLAY_FOCUS_RETRY_MS)
+            if (anyFocused) return
+        }
+    }
 
     // Pastille de mise à jour : visible quelques secondes à la détection, puis
     // seulement avec la barre de contrôles — on prévient sans imposer un
@@ -1165,11 +1353,6 @@ fun PlayerScreen(
         delay(PLAYER_UPDATE_CHIP_MS)
         updateChipFresh = false
     }
-    // Version à afficher sur la pastille, ou null s'il n'y a rien à montrer :
-    // porter la non-nullité dans la valeur évite de la revérifier plus bas.
-    val subsViewModel: PlayerSubtitlesViewModel = viewModel()
-    val subsState by subsViewModel.state.collectAsStateWithLifecycle()
-    val subsFile by subsViewModel.file.collectAsStateWithLifecycle()
     // Le fichier arrive déjà recalé : le lecteur n'a qu'à le charger.
     //
     // **Jamais sur la valeur initiale.** Un LaunchedEffect se déclenche dès la
@@ -1187,6 +1370,8 @@ fun PlayerScreen(
     }
     DisposableEffect(Unit) { onDispose { subsViewModel.onLeave() } }
 
+    // Version à afficher sur la pastille, ou null s'il n'y a rien à montrer :
+    // porter la non-nullité dans la valeur évite de la revérifier plus bas.
     val chipVersion = updateVersion?.takeIf { updateChipFresh || controlsVisible }
 
     // Veille : uniquement sur une lecture en pause, et repoussée à chaque appui
@@ -1234,8 +1419,7 @@ fun PlayerScreen(
         if (!ended) return@LaunchedEffect
         markFinished()
 
-        val hasNext = pid != null && pid.isTv && nextSeason > 0 && nextEpisode > 0
-        if (!hasNext || !autoPlayNext) {
+        if (suivant == null || !autoPlayNext) {
             onBack()
             return@LaunchedEffect
         }
@@ -1247,7 +1431,7 @@ fun PlayerScreen(
             remaining--
         }
         autoNextSeconds = null
-        onNextEpisode(pid.tmdbId, nextSeason, nextEpisode)
+        onNextEpisode(suivant.tmdbId, suivant.season, suivant.episode)
     }
 
     // Le focus suit l'état : barre visible → bouton Lecture ; barre masquée avec
@@ -1257,26 +1441,31 @@ fun PlayerScreen(
         runCatching {
             when {
                 autoNextSeconds != null -> autoNextFocus.requestFocus()
-                controlsVisible -> playFocus.requestFocus()
+                controlsVisible -> null
                 activeSkip != null -> skipFocus.requestFocus()
                 else -> wakeFocus.requestFocus()
             }
         }
+        if (autoNextSeconds == null && controlsVisible) focusPlay()
+    }
+
+    // Mise en pause barre déjà affichée (touche média, OK sur un autre bouton
+    // de la barre) : le focus revient sur Lecture/Pause, comme à l'affichage.
+    // Pas au doigt, ni sous un menu ou un décompte, qui ont leur propre focus.
+    LaunchedEffect(pausedByUser) {
+        if (!pausedByUser || touchUi || !controlsVisible) return@LaunchedEffect
+        if (dialog != null || autoNextSeconds != null) return@LaunchedEffect
+        delay(60)
+        focusPlay()
     }
 
     fun doSkip() {
         val m = media ?: return
         when (activeSkip) {
             SkipKind.INTRO -> m.intro.firstOrNull()?.endMs?.let { controller.seekTo(it) }
-            SkipKind.CREDITS -> {
-                // Passer le générique, c'est avoir fini le média.
-                markFinished()
-                if (pid != null && pid.isTv) {
-                    onNextEpisode(pid.tmdbId, pid.season, pid.episode + 1)
-                } else {
-                    onBack()
-                }
-            }
+            // Passer le générique, c'est avoir fini le média : la suite, ou la
+            // sortie s'il n'y en a pas (film, dernier épisode).
+            SkipKind.CREDITS -> goToNextEpisode()
             null -> Unit
         }
     }
@@ -1311,18 +1500,6 @@ fun PlayerScreen(
         quickSeek.onSeek(forward = deltaMs > 0, repeat = repeat)
         quickSeekVisible = true
         quickSeekTick++
-    }
-
-    // Épisode suivant connu : seule condition sous laquelle le combo a un sens.
-    // Mêmes bornes que l'enchaînement de fin, qui sait passer d'une saison à
-    // l'autre, là où « épisode + 1 » tomberait dans le vide en fin de saison.
-    val hasNextEpisode = pid != null && pid.isTv && nextSeason > 0 && nextEpisode > 0
-
-    /** Même chemin que le bouton « Épisode suivant » : marqué vu, puis la suite. */
-    fun goToNextEpisode() {
-        val p = pid ?: return
-        markFinished()
-        onNextEpisode(p.tmdbId, nextSeason, nextEpisode)
     }
 
     Box(
@@ -1387,6 +1564,7 @@ fun PlayerScreen(
                     }
                 },
             )
+            .onFocusChanged { anyFocused = it.hasFocus }
             .onPreviewKeyEvent { event ->
                 // Écran de veille : la touche ne sert qu'à en sortir. OK et les
                 // touches de lecture relancent en plus le film — revenir devant
@@ -1535,7 +1713,8 @@ fun PlayerScreen(
                     //
                     // Télécommande seulement : sur téléphone les flèches
                     // viennent d'un clavier, et le geste reste celui d'avant.
-                    if (!touchUi && event.key in QUICK_SEEK_KEYS) {
+                    val arrow = event.key.arrowAction(controlsVisible, anyFocused, touchUi)
+                    if (arrow == PlayerArrowAction.QUICK_SEEK) {
                         quickSeekBy(
                             if (event.key == Key.DirectionRight) PLAYER_SEEK_STEP_MS else -PLAYER_SEEK_STEP_MS,
                             repeat = event.nativeKeyEvent.repeatCount > 0,
@@ -1571,6 +1750,16 @@ fun PlayerScreen(
                 // le combo.
                 quickSeek.reset()
                 activityTick++
+                // Barre affichée mais focus perdu : la flèche ramène le focus
+                // sur Lecture/Pause au lieu de laisser Compose viser la barre de
+                // progression, qui aurait pris ←/→ pour un réglage de dix
+                // secondes.
+                if (event.key.arrowAction(controlsVisible, anyFocused, touchUi) ==
+                    PlayerArrowAction.FOCUS_PLAY
+                ) {
+                    runCatching { playFocus.requestFocus() }
+                    return@onPreviewKeyEvent true
+                }
                 false
             },
     ) {
@@ -1740,18 +1929,9 @@ fun PlayerScreen(
                 onPreviousEpisode = {
                     pid?.let { onNextEpisode(it.tmdbId, it.season, it.episode - 1) }
                 },
-                onNextEpisode = {
-                    pid?.let {
-                        // Passer à l'épisode suivant, c'est en avoir fini avec
-                        // celui-ci — au même titre que sauter le générique. Sans
-                        // ça, les titres absents de TheIntroDB n'avaient aucun
-                        // chemin vers « vu » : faute de segment détecté, le
-                        // bouton « Passer le générique » n'apparaît jamais et
-                        // seul « Suivant » restait, qui ne marquait rien.
-                        markFinished()
-                        onNextEpisode(it.tmdbId, it.season, it.episode + 1)
-                    }
-                },
+                // Marqué vu, puis la suite (saison suivante comprise), ou la
+                // sortie après le dernier épisode : voir [goToNextEpisode].
+                onNextEpisode = { goToNextEpisode() },
                 // Seulement sur une série, et seulement si l'on sait de
                 // laquelle il s'agit : la clé de média porte l'identifiant TMDB.
                 onOpenEpisodes = pid?.takeIf { it.isTv }?.let { { dialog = PlayerDialogKind.EPISODES } },
@@ -2027,6 +2207,19 @@ fun PlayerScreen(
         if (basculeRepli && !enPip) {
             Text(
                 stringResource(Res.string.player_source_reverted),
+                style = MaterialTheme.typography.labelLarge,
+                color = Color(0xFFE0A0A0),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 140.dp, start = 32.dp, end = 32.dp),
+            )
+        }
+
+        // Même mot que la modale des sources, pour une bascule lancée depuis le
+        // menu Qualité : le flux en cours continue, mais le choix n'a pas abouti.
+        if (echecQualite && !basculeRepli && !enPip && dialog != PlayerDialogKind.SOURCES) {
+            Text(
+                stringResource(Res.string.player_source_failed),
                 style = MaterialTheme.typography.labelLarge,
                 color = Color(0xFFE0A0A0),
                 modifier = Modifier

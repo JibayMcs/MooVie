@@ -150,7 +150,7 @@
     <string name="player_unmute">Rétablir le son</string>
     <string name="player_fullscreen">Plein écran</string>
     <string name="player_fullscreen_exit">Quitter le plein écran</string>
-    <string name="player_error">Lecture impossible — essaie un autre lecteur depuis le panneau Sources.</string>
+    <string name="player_error">Lecture impossible. Essayer un autre lecteur depuis le panneau Sources.</string>
     <string name="player_mpv_missing">Lecteur vidéo introuvable</string>
     <string name="player_mpv_help">Le lecteur desktop s'appuie sur libmpv, normalement fournie avec l'application. Réinstaller Moo-vie, ou sous Linux installer libmpv2 (ou libmpv1) puis relancer.</string>
 
@@ -391,7 +391,7 @@
     <string name="report_sent">Merci — pris en compte, et déjà actif sur cet appareil</string>
     <string name="report_error_key">Il faut une clé TheIntroDB. Réglages → API &amp; Clés.</string>
     <string name="report_error_auth">Clé TheIntroDB refusée. À vérifier dans les réglages.</string>
-    <string name="report_error_already">Tu as déjà signalé ce segment pour cet épisode.</string>
+    <string name="report_error_already">Ce segment a déjà été signalé pour cet épisode.</string>
     <string name="report_error_rate">Trop d'envois d'un coup. Réessayer dans un instant.</string>
     <string name="report_error_rejected">Signalement refusé par TheIntroDB.</string>
     <string name="report_error_network">TheIntroDB est injoignable.</string>
@@ -572,7 +572,7 @@
     <string name="remote_link_invalid">Lien incomplet ou illisible.</string>
     <string name="remote_keyboard_hint">Le clavier pilote le téléviseur : flèches, Entrée, Espace, Retour arrière.</string>
     <string name="remote_reconnect">Reconnecter le téléviseur</string>
-    <string name="remote_reconnect_help">Vérifie que le téléviseur répond. Utile s'il vient d'être rallumé.</string>
+    <string name="remote_reconnect_help">Vérifier que le téléviseur répond. Utile s'il vient d'être rallumé.</string>
     <string name="remote_reconnect_running">Recherche en cours…</string>
     <string name="remote_reconnect_ok">Le téléviseur répond.</string>
     <string name="remote_reconnect_failed">Toujours aucune réponse. Vérifier qu'il est allumé et sur le même réseau.</string>
@@ -625,6 +625,8 @@
     <string name="settings_trailer_autoplay_help">Lance la bande-annonce dans le cadre de l'image, en haut de la fiche, après quelques secondes. Elle reste accessible depuis la fiche même désactivée.</string>
     <string name="settings_trailer_sound">Son de la bande-annonce</string>
     <string name="settings_trailer_sound_help">Démarre la bande-annonce avec le son plutôt qu'en sourdine. Le bouton de coupure, dans le cadre de l'image, garde la main ensuite.</string>
+    <string name="settings_ambient_video">Vidéo compatible ambiance lumineuse</string>
+    <string name="settings_ambient_video_help">Permet à une ambiance lumineuse de suivre l'image. Désactive la HDR, peut saccader en 4K.</string>
     <string name="common_close">Fermer</string>
     <string name="trailer_mute">Couper le son</string>
     <string name="trailer_unmute">Rétablir le son</string>

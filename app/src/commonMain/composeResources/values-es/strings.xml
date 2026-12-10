@@ -36,7 +36,7 @@
     <string name="pin_done">Fijar</string>
     <!-- Reorganizar la pantalla de inicio -->
     <string name="layout_title">Organizar el inicio</string>
-    <string name="layout_help">Mueve, oculta o quita las filas. Los géneros fijados se añaden desde el catálogo.</string>
+    <string name="layout_help">Mover, ocultar o quitar las filas. Los géneros fijados se añaden desde el catálogo.</string>
     <string name="layout_move_up">Subir</string>
     <string name="layout_move_down">Bajar</string>
     <string name="layout_hide">Ocultar</string>
@@ -50,7 +50,7 @@
 
     <!-- Búsqueda -->
     <string name="search_title">Búsqueda</string>
-    <string name="search_hint">Busca una película, una serie, un anime…</string>
+    <string name="search_hint">Buscar una película, una serie, un anime…</string>
     <string name="search_hint_short">Buscar…</string>
     <string name="search_loading">Buscando…</string>
     <string name="search_needs_key">Falta la clave TMDB — configurarla en Ajustes.</string>
@@ -148,7 +148,7 @@
     <string name="player_unmute">Activar sonido</string>
     <string name="player_fullscreen">Pantalla completa</string>
     <string name="player_fullscreen_exit">Salir de pantalla completa</string>
-    <string name="player_error">No se pudo reproducir — prueba otro reproductor desde el panel Fuentes.</string>
+    <string name="player_error">No se pudo reproducir. Probar otro reproductor desde el panel Fuentes.</string>
     <string name="player_mpv_missing">Reproductor de vídeo no encontrado</string>
     <string name="player_mpv_help">El reproductor de escritorio usa libmpv, incluida normalmente con la aplicación. Reinstalar Moo-vie, o en Linux instalar libmpv2 (o libmpv1) y reiniciar.</string>
 
@@ -273,7 +273,7 @@
     <string name="settings_player_clock">Fecha y hora en el reproductor</string>
     <string name="settings_player_clock_help">Muestra la fecha y la hora en la parte superior del reproductor cuando los controles están visibles.</string>
     <string name="search_voice">Búsqueda por voz</string>
-    <string name="search_recent_hint">Mantén pulsada una búsqueda para eliminarla</string>
+    <string name="search_recent_hint">Mantener pulsada una búsqueda para eliminarla</string>
     <string name="home_row_because">Porque viste %1$s</string>
     <string name="settings_cat_backup">Copia de seguridad</string>
     <string name="settings_cat_home">Inicio</string>
@@ -297,7 +297,7 @@
     <string name="backup_scanning">Buscando copias…</string>
     <string name="backup_none_found">No se encontró ninguna copia. Conectar la memoria que contiene el archivo %1$s y buscar de nuevo.</string>
     <string name="backup_rescan">Buscar de nuevo</string>
-    <string name="backup_choose_file">¿Qué copia quieres importar?</string>
+    <string name="backup_choose_file">¿Qué copia importar?</string>
     <string name="backup_unreadable">Este archivo no es una copia de Moo-vie legible por esta versión.</string>
     <string name="backup_from">Exportada el %1$s desde %2$s</string>
     <string name="backup_stat_watched">%1$d vistos</string>
@@ -388,8 +388,8 @@
     <string name="report_sending">Enviando…</string>
     <string name="report_sent">Gracias — registrado, y ya activo en este dispositivo</string>
     <string name="report_error_key">Hace falta una clave de TheIntroDB. Ajustes → API y claves.</string>
-    <string name="report_error_auth">TheIntroDB rechazó la clave. Compruébala en los ajustes.</string>
-    <string name="report_error_already">Ya informaste de este segmento para este episodio.</string>
+    <string name="report_error_auth">TheIntroDB rechazó la clave. Comprobarla en los ajustes.</string>
+    <string name="report_error_already">Ya se ha informado de este segmento para este episodio.</string>
     <string name="report_error_rate">Demasiados envíos seguidos. Intentar en un momento.</string>
     <string name="report_error_rejected">TheIntroDB rechazó el informe.</string>
     <string name="report_error_network">TheIntroDB no responde.</string>
@@ -455,7 +455,7 @@
     <string name="offline_empty_title">Nada que ver sin conexión</string>
     <string name="offline_empty_help">Sin conexión y sin descargas en este dispositivo. Un título descargado desde el panel de fuentes sigue disponible aquí sin red.</string>
     <string name="offline_retry">Reintentar</string>
-    <string name="offline_search_help">Busca entre los títulos descargados en este dispositivo.</string>
+    <string name="offline_search_help">Buscar entre los títulos descargados en este dispositivo.</string>
     <string name="downloads_used">%1$s ocupados</string>
     <string name="downloads_empty">Ninguna descarga. Mantener pulsada una fuente, desde una ficha, para iniciar una.</string>
     <string name="downloads_ready">Listo sin conexión · %1$s</string>
@@ -570,7 +570,7 @@
     <string name="remote_link_invalid">Enlace incompleto o ilegible.</string>
     <string name="remote_keyboard_hint">El teclado maneja el televisor: flechas, Intro, Espacio, Retroceso.</string>
     <string name="remote_reconnect">Reconectar el televisor</string>
-    <string name="remote_reconnect_help">Comprueba que el televisor responde. Útil si acaba de encenderse.</string>
+    <string name="remote_reconnect_help">Comprobar que el televisor responde. Útil si acaba de encenderse.</string>
     <string name="remote_reconnect_running">Buscando…</string>
     <string name="remote_reconnect_ok">El televisor responde.</string>
     <string name="remote_reconnect_failed">Sigue sin responder. Comprobar que está encendido y en la misma red.</string>
@@ -623,6 +623,8 @@
     <string name="settings_trailer_autoplay_help">Reproduce el tráiler dentro de la imagen, en la parte superior de la ficha, tras unos segundos. Sigue estando accesible desde la ficha aunque esté desactivado.</string>
     <string name="settings_trailer_sound">Sonido del tráiler</string>
     <string name="settings_trailer_sound_help">Inicia el tráiler con sonido en vez de silenciado. El botón de silencio, sobre la imagen, mantiene la última palabra.</string>
+    <string name="settings_ambient_video">Vídeo compatible con la iluminación ambiental</string>
+    <string name="settings_ambient_video_help">Permite que la iluminación ambiental siga la imagen. Desactiva el HDR, puede dar tirones en 4K.</string>
     <string name="common_close">Cerrar</string>
     <string name="trailer_mute">Silenciar</string>
     <string name="trailer_unmute">Activar el sonido</string>

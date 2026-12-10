@@ -57,7 +57,10 @@ import fr.moovie.tv.ui.theme.MoovieShape
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.foundation.focusGroup
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -143,6 +146,8 @@ import fr.moovie.tv.resources.settings_player_clock
 import fr.moovie.tv.resources.settings_trailer_autoplay
 import fr.moovie.tv.resources.settings_trailer_sound
 import fr.moovie.tv.resources.settings_trailer_sound_help
+import fr.moovie.tv.resources.settings_ambient_video
+import fr.moovie.tv.resources.settings_ambient_video_help
 import fr.moovie.tv.resources.settings_trailer_autoplay_help
 import fr.moovie.tv.resources.settings_player_clock_help
 import fr.moovie.tv.resources.settings_screensaver_delay
@@ -321,6 +326,7 @@ private fun sectionLabel(section: SettingsSection): String = stringResource(
  * État hoisté ; [languageSelector] est un slot plateforme (changer la langue de
  * l'app passe par LocaleManager + redémarrage côté Android).
  */
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 fun SettingsScreenContent(
     apiKey: String,
@@ -333,6 +339,14 @@ fun SettingsScreenContent(
     onSetTrailerAutoplay: (Boolean) -> Unit,
     trailerSound: Boolean,
     onSetTrailerSound: (Boolean) -> Unit,
+    /**
+     * Vidéo du lecteur en `TextureView`, ou null là où le réglage n'a pas de
+     * sens. Même principe que [onCheckUpdates] : Android seul la rend
+     * capturable (ambiance lumineuse), desktop et iOS n'en ont pas l'usage et
+     * la ligne disparaît plutôt que d'y apparaître sans effet.
+     */
+    ambientCompatibleVideo: Boolean = false,
+    onSetAmbientCompatibleVideo: ((Boolean) -> Unit)? = null,
     updatePrereleases: Boolean,
     onSetUpdatePrereleases: (Boolean) -> Unit,
     hideHistoryWidgets: Boolean,
@@ -413,6 +427,10 @@ fun SettingsScreenContent(
     // se déplacerait avec elle.
     val sectionInitiale = remember { section }
     val firstSectionFocus = remember { FocusRequester() }
+    // Un requérant par section, pour que le retour au volet par Gauche se pose
+    // sur la section affichée et non sur le voisin géométrique du contrôle
+    // quitté : Haut/Bas repartaient sinon d'une ancre arbitraire.
+    val sectionFocus = remember { mutableMapOf<SettingsSection, FocusRequester>() }
     LaunchedEffect(compact) { if (!compact) runCatching { firstSectionFocus.requestFocus() } }
 
     // L'écran de veille n'a pas de sens sur un téléphone : le système y éteint
@@ -532,6 +550,14 @@ fun SettingsScreenContent(
                     help = stringResource(Res.string.settings_trailer_sound_help),
                 ) {
                     OnOff(value = trailerSound, onChange = onSetTrailerSound)
+                }
+                onSetAmbientCompatibleVideo?.let { onSet ->
+                    SettingRow(
+                        label = stringResource(Res.string.settings_ambient_video),
+                        help = stringResource(Res.string.settings_ambient_video_help),
+                    ) {
+                        OnOff(value = ambientCompatibleVideo, onChange = onSet)
+                    }
                 }
             }
 
@@ -857,6 +883,16 @@ fun SettingsScreenContent(
                     }
                     false
                 }
+                .focusProperties {
+                    enter = {
+                        if (section in sections) {
+                            sectionFocus.getOrPut(section) { FocusRequester() }
+                        } else {
+                            FocusRequester.Default
+                        }
+                    }
+                }
+                .focusGroup()
                 .padding(vertical = 40.dp, horizontal = 20.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
@@ -878,6 +914,7 @@ fun SettingsScreenContent(
                         // pour changer de section obligeait à un aller-retour par
                         // catégorie juste pour savoir ce qu'elle contient.
                         .onFocusChanged { if (it.isFocused && navKeyDriven) section = entry }
+                        .focusRequester(sectionFocus.getOrPut(entry) { FocusRequester() })
                         .then(
                             if (entry == sectionInitiale) {
                                 Modifier.focusRequester(firstSectionFocus)
