@@ -1,10 +1,11 @@
 {
   "name": "moovie-sources-dashboard",
   "private": true,
-  "description": "Tableau de bord des sources de Moo-vie : tests hors réseau de la comparaison et du diagnostic.",
-  "main": "diagnose.test.js",
+  "description": "Tableau de bord des sources de Moo-vie : relevé, MCP, tests hors réseau.",
+  "main": "index.test.js",
   "scripts": {
     "test": "node --test tools/dashboard/",
     "start": "node tools/dashboard/server.js"
-  }
+  },
+  "version": "1.0.0"
 }

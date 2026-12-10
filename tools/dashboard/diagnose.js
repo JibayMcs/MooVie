@@ -13,7 +13,9 @@
  * Une alerte ne naît que d'un **changement** entre deux relevés. Un nom absent
  * d'un des deux relevés n'est pas une bascule : les catalogues ne rendent pas
  * exactement les mêmes hébergeurs à chaque passage, et une absence n'est pas une
- * décision.
+ * décision. Il en va de même d'un hébergeur présent dont rien n'a été mesuré
+ * (aucun lien servi ou testé), ou dont aucun lien servi n'est revendiqué par un
+ * extracteur (voir `basculeHebergeurReelle`).
  *
  * ## Un changement de mesure n'est pas un changement du monde
  *
@@ -57,7 +59,8 @@ function cleDomaine(provider, origin) {
 
 /**
  * Les mesures à comparaison propre (ni `alive`, ni une entrée par nom) : la
- * redondance par titre et par langue, la couverture des hébergeurs de Movix.
+ * redondance par titre et par langue, la couverture des hébergeurs
+ * servis par nos catalogues.
  * Elles obéissent aux mêmes règles que les genres : jamais d'alerte sans
  * référence, une entrée absente d'un côté est ignorée, une forme qui change
  * suspend ce genre seul.
@@ -87,7 +90,7 @@ function redondanceDe(rapport) {
 
 /**
  * Le rapport `hostercoverage.json`, réduit : par hébergeur, le nombre de liens
- * que Movix rend et leur verdict (revendiqué, reniflé, aucun extracteur, échec).
+ * que nos catalogues rendent et leur verdict (revendiqué, reniflé, aucun extracteur, échec).
  */
 function couvertureHebergeursDe(rapport) {
   if (!rapport || !Array.isArray(rapport.hosters)) return null;
@@ -109,6 +112,123 @@ function estLu(h) {
 /** Les hébergeurs que l'on ne lit pas du tout, ceux qui nous manquent. */
 function hebergeursManquants(couverture) {
   return (couverture ?? []).filter((h) => h.links > 0 && !estLu(h));
+}
+
+// ── Les cinq états d'un hébergeur ───────────────────────────────────────────
+
+/**
+ * Les cinq états d'un hébergeur, dans l'ordre d'affichage.
+ *
+ * - `vivant` : au moins un lien jouable à ce relevé ;
+ * - `tombe` : pris en charge, lisible à un relevé antérieur, plus à celui-ci ;
+ * - `en_panne` : pris en charge, jamais lisible dans l'historique ;
+ * - `protege` : refus volontaire (contrôle d'accès documenté), ce n'est pas une panne ;
+ * - `non_pris_en_charge` : aucun extracteur ne le revendique.
+ *
+ * Seuls `tombe` et `en_panne` sont des pannes.
+ */
+const ETATS_HEBERGEUR = ['vivant', 'tombe', 'en_panne', 'protege', 'non_pris_en_charge'];
+
+/**
+ * L'état d'une entrée `h` de hébergeurs, d'après ce que dit la sonde (`supported`,
+ * `gated`), les extracteurs présents dans le code (`connus`) et l'historique `historique` (les relevés antérieurs à celui de `h`).
+ *
+ * `supported` et `gated` absents : relevé d'une sonde qui ne les mesurait pas.
+ * On ne devine pas une prise en charge : l'état tombe alors sur `tombe` ou
+ * `en_panne`, comme avant.
+ */
+function etatHebergeur(h, historique = [], connus = SANS_CONNAISSANCES) {
+  if (h.alive) return 'vivant';
+  if (h.gated === true) return 'protege';
+  if (priseEnCharge(h, connus) === false) return 'non_pris_en_charge';
+  const dejaLu = historique.some((s) => (s.hosters ?? []).some((x) => x.name === h.name && x.alive));
+  return dejaLu ? 'tombe' : 'en_panne';
+}
+
+// ── Ce que le code de l'app dit d'un hébergeur ──────────────────────────────
+
+/**
+ * `extracteurs` : les noms qui ont un extracteur ; `nonPris` : ceux de
+ * `UNSUPPORTED_HOSTERS`. Lus dans les sources Kotlin par `lib/hebergeurs.js`.
+ * Vides par défaut : on n'affirme rien qu'on n'a pas lu.
+ */
+const SANS_CONNAISSANCES = Object.freeze({ extracteurs: new Set(), nonPris: new Set() });
+
+function estListeNonPris(nom, connus) {
+  return connus.nonPris.has(String(nom).toLowerCase());
+}
+
+/**
+ * La prise en charge d'une entrée : vraie si un extracteur porte son nom (et
+ * qu'elle n'est ni protégée ni dans `UNSUPPORTED_HOSTERS`), même quand la sonde
+ * dit faux parce qu'aucune URL servie à ce relevé n'était reconnue. Sinon la
+ * mesure de la sonde, `null` si elle ne la donne pas.
+ */
+function priseEnCharge(h, connus = SANS_CONNAISSANCES) {
+  const extracteur = connus.extracteurs.has(String(h.name).toLowerCase());
+  if (extracteur && h.gated !== true && !estListeNonPris(h.name, connus)) return true;
+  return h.supported ?? null;
+}
+
+/** Rien de mesuré : aucun lien servi ou testé, ce qui vaut une absence. */
+function sansMesure(h) {
+  return !h.alive && (h.links === 0 || h.tested === 0);
+}
+
+/** Rien de jouable, et aucun des liens servis n'est revendiqué par un extracteur. */
+function nonRevendique(h) {
+  return !h.alive && h.supported === false && h.gated !== true;
+}
+
+/**
+ * Vrai si le changement d'`alive` d'un hébergeur dit quelque chose de lui.
+ *
+ * Lit la mesure brute de la sonde, pas `priseEnCharge` : un relevé où les
+ * catalogues n'ont servi que des liens non reconnus n'a pas observé notre
+ * extracteur, il ne peut ni le dire tombé, ni le dire revenu ensuite. Seule
+ * exception au retour : un nom de `UNSUPPORTED_HOSTERS`, qu'on veut voir revivre.
+ */
+function basculeHebergeurReelle(avant, apres, connus) {
+  if (sansMesure(avant) || sansMesure(apres) || nonRevendique(apres)) return false;
+  return !nonRevendique(avant) || estListeNonPris(apres.name, connus);
+}
+
+/** Tri par nom, sans tenir compte de la casse. */
+function parNom(a, b) {
+  return String(a.name).localeCompare(String(b.name));
+}
+
+/**
+ * Le classement des hébergeurs du relevé `hist[i]`.
+ *
+ * `vivant`, `tombe` et `en_panne` : par nom. `replies` : les hébergeurs protégés
+ * et non pris en charge réunis, par liens servis décroissants (ce sont eux qui
+ * indiquent les prochains extracteurs à écrire). `null` sans relevé.
+ */
+function classeHebergeurs(hist, i, connus = SANS_CONNAISSANCES) {
+  const rel = hist[i];
+  if (!rel) return null;
+  const historique = hist.slice(0, i);
+  const sortie = { vivant: [], tombe: [], en_panne: [], replies: [] };
+  for (const h of rel.hosters ?? []) {
+    const etat = etatHebergeur(h, historique, connus);
+    const entree = {
+      name: h.name,
+      etat,
+      alive: Boolean(h.alive),
+      links: Number(h.links ?? 0),
+      playable: h.playable ?? null,
+      resolved: h.resolved ?? null,
+      tested: h.tested ?? null,
+      supported: priseEnCharge(h, connus),
+      gated: h.gated ?? null,
+    };
+    if (etat === 'protege' || etat === 'non_pris_en_charge') sortie.replies.push(entree);
+    else sortie[etat].push(entree);
+  }
+  for (const groupe of ['vivant', 'tombe', 'en_panne']) sortie[groupe].sort(parNom);
+  sortie.replies.sort((a, b) => (b.links - a.links) || parNom(a, b));
+  return sortie;
 }
 
 /**
@@ -163,7 +283,7 @@ function reference(hist, i) {
  * Les bascules entre deux relevés : une entrée qui change de `alive`, et qui
  * est présente dans les deux.
  */
-function compare(avant, apres) {
+function compare(avant, apres, connus = SANS_CONNAISSANCES) {
   if (!avant || !apres) return [];
   const suspendus = genresSuspendus(avant, apres);
   const bascules = [];
@@ -173,6 +293,7 @@ function compare(avant, apres) {
     for (const item of apres[genre] ?? []) {
       const etait = ancien.get(cle(item));
       if (!etait || etait.alive === item.alive) continue;
+      if (genre === 'hosters' && !basculeHebergeurReelle(etait, item, connus)) continue;
       bascules.push({ kind, name: item.name ?? item.origin, alive: item.alive, ...detail(item) });
     }
   }
@@ -222,8 +343,8 @@ function comparRedondance(avant, apres) {
 
 /**
  * Bascules de couverture : un hébergeur lu au relevé précédent (au moins un
- * lien revendiqué ou reniflé) et qui ne l'est plus, alors que Movix en rend
- * encore des liens. Absent d'un côté : ignoré.
+ * lien revendiqué ou reniflé) et qui ne l'est plus, alors que nos catalogues
+ * en rendent encore des liens. Absent d'un côté : ignoré.
  */
 function comparCouverture(avant, apres) {
   if (!Array.isArray(avant) || !Array.isArray(apres)) return [];
@@ -319,28 +440,55 @@ function diagnosticRedondance(b) {
   return `${b.langue} tombée à ${b.apres} catalogue(s) jouable(s) pour « ${b.titre} » (${b.avant} avant) : ${perdus} ; ${reste}. Vérifier ces catalogues (provider, domaine) ou en ajouter un pour cette langue → release de l'app`;
 }
 
-function diagnosticCouverture(b, fichiers) {
+/**
+ * Vrai quand la sonde a vu **toutes** les pages testées d'un hébergeur répondre
+ * en 5xx (Cloudflare 52x compris) sans rien résoudre : c'est son serveur qui
+ * est en panne, pas notre extracteur. Un relevé ancien, sans `pageDown`, rend
+ * faux : on ne devine pas une panne.
+ */
+function hebergeurEnPanneChezLui(h) {
+  return Boolean(h) && h.resolved === 0 && h.tested > 0 && h.pageDown === h.tested;
+}
+
+/** L'hébergeur d'une entrée de couverture (`vidzy.org`, `strm8.uqload.vc`), s'il est dans le relevé. */
+function hebergeurDuDomaine(domaine, instantane) {
+  const morceaux = String(domaine).toLowerCase().split('.');
+  return (instantane?.hosters ?? []).find((h) => morceaux.includes(String(h.name).toLowerCase())) ?? null;
+}
+
+const PANNE_CHEZ_LUI =
+  "serveur de l'hébergeur en panne (ses pages répondent 5xx) : rien à corriger chez nous, attendre son retour (pas de release)";
+
+function diagnosticCouverture(b, fichiers, instantane) {
   if (b.alive) return 'de nouveau lu par nos extracteurs';
+  if (hebergeurEnPanneChezLui(hebergeurDuDomaine(b.name, instantane))) return PANNE_CHEZ_LUI;
   const cause = b.echecs > 0
     ? 'extracteur revendiqué qui échoue'
     : 'plus aucun extracteur ne le revendique ni ne le renifle';
   const nom = String(b.name).split('.')[0];
-  return `hébergeur de Movix qu'on ne lit plus (${cause}) : ${refFichier(nom, 'Extractor', 'hébergeur', fichiers)} → release de l'app`;
+  return `hébergeur servi par nos catalogues qu'on ne lit plus (${cause}) : ${refFichier(nom, 'Extractor', 'hébergeur', fichiers)} → release de l'app`;
 }
 
 /**
  * La piste d'une bascule : ce qu'il faut faire, en une ligne.
  *
- * Un retour en vie n'appelle pas d'action, sauf pour un hébergeur : c'est le
- * signe qu'il faut le retirer de `UNSUPPORTED_HOSTERS`.
+ * Un retour en vie n'appelle pas d'action, sauf pour un hébergeur inscrit dans
+ * `UNSUPPORTED_HOSTERS` : c'est le signe qu'il faut l'en retirer.
  */
-function diagnostique(b, instantane, fichiers = []) {
+function diagnostique(b, instantane, fichiers = [], connus = SANS_CONNAISSANCES) {
   if (b.kind === 'redondance') return diagnosticRedondance(b);
-  if (b.kind === 'couverture') return diagnosticCouverture(b, fichiers);
+  if (b.kind === 'couverture') return diagnosticCouverture(b, fichiers, instantane);
   if (b.alive) {
-    return b.kind === 'hébergeur' ? `piste : retirer « ${b.name} » de UNSUPPORTED_HOSTERS` : '';
+    return b.kind === 'hébergeur' && estListeNonPris(b.name, connus)
+      ? `piste : retirer « ${b.name} » de UNSUPPORTED_HOSTERS`
+      : '';
   }
   if (b.kind === 'hébergeur') {
+    if (b.etat === 'protege') {
+      return "contrôle d'accès documenté : protégé, rien à corriger tant que le contrôle est en place";
+    }
+    const h = (instantane?.hosters ?? []).find((x) => x.name === b.name);
+    if (hebergeurEnPanneChezLui(h)) return PANNE_CHEZ_LUI;
     return `extracteur à vérifier : ${refFichier(b.name, 'Extractor', 'hébergeur', fichiers)} → release de l'app`;
   }
   if (b.kind === 'domaine') return diagnosticDomaine(b.statut, b.provider, b.origin, b.redirectTo);
@@ -387,25 +535,75 @@ function nouvellesRedirections(historique, instantane) {
 }
 
 /** Tous les événements du relevé `hist[i]`, bascules puis redirections. */
-function evenementsDe(hist, i, fichiers = []) {
+function evenementsDe(hist, i, fichiers = [], connus = SANS_CONNAISSANCES) {
   const instantane = hist[i];
   if (!instantane) return [];
-  const bascules = compare(reference(hist, i), instantane).map((b) => ({
-    type: 'bascule',
-    at: instantane.at,
-    ...b,
-    action: diagnostique(b, instantane, fichiers),
-  }));
+  const bascules = compare(reference(hist, i), instantane, connus).map((brut) => {
+    // Un hébergeur qui bascule porte son état : « protégé » n'est pas « tombé ».
+    const b = brut.kind === 'hébergeur'
+      ? {
+        ...brut,
+        etat: etatHebergeur(
+          (instantane.hosters ?? []).find((h) => h.name === brut.name) ?? brut,
+          hist.slice(0, i),
+          connus,
+        ),
+      }
+      : brut;
+    return { type: 'bascule', at: instantane.at, ...b, action: diagnostique(b, instantane, fichiers, connus) };
+  });
   const redirections = nouvellesRedirections(hist.slice(0, i), instantane)
     .map((r) => ({ at: instantane.at, ...r }));
   return [...bascules, ...redirections];
 }
 
 /** Tous les événements de l'historique, le plus récent d'abord. */
-function evenements(hist, fichiers = []) {
+function evenements(hist, fichiers = [], connus = SANS_CONNAISSANCES) {
   const sortie = [];
-  for (let i = 1; i < hist.length; i++) sortie.push(...evenementsDe(hist, i, fichiers));
+  for (let i = 1; i < hist.length; i++) sortie.push(...evenementsDe(hist, i, fichiers, connus));
   return sortie.reverse();
+}
+
+// ── Ce qui mérite une notification ─────────────────────────────────────────
+
+/** Une bascule vers le bas (tombé ou protégé) : seul ce qui tombe notifie. */
+function estChute(e) {
+  return e.type === 'bascule' && e.alive === false;
+}
+
+function cleBascule(e) {
+  return `${e.kind}|${e.name}`;
+}
+
+/**
+ * Une perte de redondance due seulement à des catalogues retirés du code (absents
+ * du relevé) : c'est une décision, pas une panne. Le premier relevé après le
+ * retrait d'un provider annonçait sinon « catalogue perdu » sur chaque titre.
+ */
+function catalogueRetire(e, instantane) {
+  if (e.kind !== 'redondance' || !Array.isArray(e.perdus) || !e.perdus.length) return false;
+  const presents = new Set((instantane?.providers ?? []).map((x) => x.name));
+  return e.perdus.every((c) => !presents.has(c));
+}
+
+/**
+ * Les chutes à notifier au relevé `hist[i]` : celles apparues au relevé
+ * précédent **et toujours là** maintenant. Une chute isolée (un catalogue qui
+ * ne répond pas une heure puis revient) ne notifie rien ; une panne réelle
+ * notifie une fois, un relevé plus tard, puis plus jamais tant qu'elle dure
+ * (elle n'est plus une bascule). Les retours et les redirections restent sur le
+ * tableau de bord, sans message.
+ */
+function chutesConfirmees(hist, i, fichiers = [], connus = SANS_CONNAISSANCES) {
+  if (i < 2 || !hist[i] || !hist[i - 1]) return [];
+  const candidates = evenementsDe(hist, i - 1, fichiers, connus)
+    .filter(estChute)
+    .filter((e) => !catalogueRetire(e, hist[i - 1]));
+  if (!candidates.length) return [];
+  const toujours = new Set(
+    compare(reference(hist, i - 1), hist[i], connus).filter((b) => b.alive === false).map(cleBascule),
+  );
+  return candidates.filter((e) => toujours.has(cleBascule(e)));
 }
 
 // ── Le message ──────────────────────────────────────────────────────────────
@@ -454,9 +652,10 @@ function tronque(texte, max = LIMITE_DISCORD) {
  * Le message Discord d'un relevé. `null` quand il n'y a rien à dire, ce qui
  * n'arrive jamais à un premier relevé : il n'a pas d'événements.
  */
-function composeAlerte(evts, instantane) {
+function composeAlerte(evts, instantane, connus = SANS_CONNAISSANCES) {
   if (!evts.length) return null;
-  const tombes = evts.filter((e) => e.type === 'bascule' && !e.alive);
+  const tombes = evts.filter((e) => e.type === 'bascule' && !e.alive && e.etat !== 'protege');
+  const proteges = evts.filter((e) => e.type === 'bascule' && !e.alive && e.etat === 'protege');
   const revenus = evts.filter((e) => e.type === 'bascule' && e.alive);
   const redirections = evts.filter((e) => e.type === 'redirection');
 
@@ -464,6 +663,10 @@ function composeAlerte(evts, instantane) {
   if (tombes.length) {
     lignes.push('🔴 **Tombé**');
     for (const e of tombes) lignes.push(`• ${libelle(e)} (${e.kind}) : ${e.action}`);
+  }
+  if (proteges.length) {
+    lignes.push('🔒 **Protégé**');
+    for (const e of proteges) lignes.push(`• ${libelle(e)} (${e.kind}) : ${e.action}`);
   }
   if (revenus.length) {
     lignes.push('🟢 **De retour**');
@@ -480,9 +683,11 @@ function composeAlerte(evts, instantane) {
   const fragiles = fragilesDe(instantane.redundancy);
   if (fragiles) lignes.push(`Redondance : **${fragiles.length}** couple(s) titre/langue à 1 catalogue ou moins`);
   const manquants = hebergeursManquants(instantane.hostercoverage);
-  if (instantane.hostercoverage) lignes.push(`Hébergeurs Movix non lus : **${manquants.length}**`);
-  const vivants = instantane.hosters.filter((h) => h.alive).length;
-  lignes.push(`Hébergeurs vivants : **${vivants}/${instantane.hosters.length}**`);
+  if (instantane.hostercoverage) lignes.push(`Hébergeurs servis non lus : **${manquants.length}**`);
+  // Le total ne compte que les hébergeurs pris en charge : un hébergeur sans extracteur n'est pas une panne.
+  const pris = instantane.hosters.filter((h) => priseEnCharge(h, connus) !== false && h.gated !== true);
+  const vivants = pris.filter((h) => h.alive).length;
+  lignes.push(`Hébergeurs vivants : **${vivants}/${pris.length}** (pris en charge)`);
   if (instantane.coverage) {
     lignes.push(`Couverture : **${instantane.coverage.covered}/${instantane.coverage.total}** titres`);
   }
@@ -501,6 +706,10 @@ module.exports = {
   couvertureHebergeursDe,
   hebergeursManquants,
   estLu,
+  ETATS_HEBERGEUR,
+  etatHebergeur,
+  priseEnCharge,
+  classeHebergeurs,
   fragilesDe,
   signatureDe,
   genresSuspendus,
@@ -512,5 +721,8 @@ module.exports = {
   evenementsDe,
   evenements,
   composeAlerte,
+  catalogueRetire,
+  hebergeurEnPanneChezLui,
+  chutesConfirmees,
   tronque,
 };

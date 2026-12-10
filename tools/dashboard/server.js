@@ -2,296 +2,217 @@
 /**
  * Tableau de bord des sources : surveille ce qui tombe, et le dit.
  *
- * ## Ce qu'il fait, et ce qu'il ne fait surtout pas
- *
- * Il ne sait rien des sources. Il ne parse aucun site, ne connaît aucun
- * hébergeur, n'a aucune règle d'extraction. Il lance les sondes du projet (du
- * vrai code de l'application) et lit le JSON qu'elles déposent.
- *
- * Réécrire les scrapers en Node reviendrait à surveiller un second logiciel, qui
- * divergerait du premier dès la première rotation de domaine, et rassurerait
- * pendant que l'application est en panne.
- *
- * ## Pourquoi il tourne chez vous et pas en CI
- *
- * `tools/check-sources.sh` le dit déjà : l'IP d'un runner GitHub n'est pas votre
- * salon. Plusieurs hébergeurs bloquent les plages de datacenter, et un relevé
- * pris là-bas déclarerait morte la moitié du catalogue en marchant très bien
- * chez vous.
- *
- * ## Ce qui déclenche une alerte
- *
- * La bascule, jamais l'état. La logique de comparaison et de diagnostic est dans
- * `diagnose.js`, sans effet de bord, et testée hors réseau :
- * `node --test tools/dashboard/`.
+ * Il ne sait rien des sources. Il lance les sondes du projet (du vrai code de
+ * l'application) et lit le JSON qu'elles déposent. La comparaison et le
+ * diagnostic sont dans `diagnose.js` ; l'exécution dans `lib/lanceur.js` ; le
+ * relevé, l'historique et l'alerte dans `lib/sondes.js`. Ce fichier ne fait que
+ * l'assemblage HTTP : pages, API de la page, endpoint MCP sur `/mcp`.
  *
  *   node tools/dashboard/server.js
  *
- * Variables d'environnement (prioritaires sur config.json) :
- *   MOOVIE_SOURCES_PORT=7788           port d'écoute
- *   MOOVIE_SOURCES_RUN_ON_START=0      ne pas relever au démarrage
+ * Configuration : config.json, puis variables d'environnement (qui gagnent),
+ * toutes listées dans le README. Un conteneur n'a besoin que des variables.
+ *
+ * Le service écoute sur 127.0.0.1 par défaut. Dans un conteneur, on met
+ * MOOVIE_SOURCES_HOST=0.0.0.0 : il n'expose alors aucun port de l'hôte, et seul
+ * cloudflared le joint par le réseau Docker.
  */
 
 const http = require('node:http');
-const https = require('node:https');
-const { spawn } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
-const os = require('node:os');
-const diagnostic = require('./diagnose.js');
+const { chargeConfig } = require('./lib/config.js');
+const { creeSondes } = require('./lib/sondes.js');
+const { creeControleAcces } = require('./lib/cfaccess.js');
+const { traiteMcp, erreur, ERREUR } = require('./mcp.js');
+const { creeOutils } = require('./mcp-outils.js');
 
 const ICI = __dirname;
 const RACINE = path.resolve(ICI, '..', '..');
-const HISTORIQUE = path.join(RACINE, 'tools', 'reports', 'history.jsonl');
+const PUBLIC = path.join(ICI, 'public');
+const CORPS_MAX = 256 * 1024;
+const INFO = Object.freeze({ name: 'moovie-sources', version: require('./package.json').version });
 
-const config = lisConfig();
-
-function lisConfig() {
-  const defauts = {
-    port: 7788,
-    intervalHours: 6,
-    runOnStart: true,
-    webhookUrl: '',
-    gradle: './gradlew',
-  };
-  let cfg = defauts;
-  for (const nom of ['config.json', 'config.example.json']) {
-    const f = path.join(ICI, nom);
-    if (!fs.existsSync(f)) continue;
-    try {
-      cfg = { ...defauts, ...JSON.parse(fs.readFileSync(f, 'utf8')) };
-      break;
-    } catch (e) {
-      console.error(`[config] ${nom} illisible : ${e.message}`);
-    }
-  }
-  const env = process.env;
-  if (env.MOOVIE_SOURCES_PORT) cfg.port = Number(env.MOOVIE_SOURCES_PORT);
-  if (env.MOOVIE_SOURCES_RUN_ON_START !== undefined) {
-    cfg.runOnStart = env.MOOVIE_SOURCES_RUN_ON_START === '1';
-  }
-  return cfg;
+function json(res, status, donnees) {
+  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' }).end(JSON.stringify(donnees));
 }
 
-// ── Le relevé ───────────────────────────────────────────────────────────────
-
-let enCours = false;
+/** Lit le corps, borné. Rejette avec `status` 413 au-delà de CORPS_MAX. */
+function lisCorps(req) {
+  return new Promise((resolve, reject) => {
+    let taille = 0;
+    const morceaux = [];
+    let trop = false;
+    req.on('data', (d) => {
+      taille += d.length;
+      if (taille > CORPS_MAX) {
+        trop = true;
+        return;
+      }
+      morceaux.push(d);
+    });
+    req.on('end', () => {
+      if (trop) reject(Object.assign(new Error('corps trop volumineux'), { status: 413 }));
+      else resolve(Buffer.concat(morceaux).toString('utf8'));
+    });
+    req.on('error', reject);
+  });
+}
 
 /**
- * Lance les sondes et rend un instantané.
- *
- * Le dossier de rapport est temporaire et neuf à chaque fois : un relevé qui
- * échouerait à mi-parcours laisserait sinon le fichier du relevé précédent, et
- * on conclurait « rien n'a changé » sur des données périmées, le pire résultat
- * puisqu'il est rassurant.
+ * L'en-tête Host est-il dans la liste autorisée ? Sans liste configurée, les
+ * noms de bouclage sur le port réellement écouté.
  */
-function releve() {
-  return new Promise((resolve) => {
-    if (enCours) return resolve({ error: 'un relevé est déjà en cours' });
-    enCours = true;
-
-    const sortie = fs.mkdtempSync(path.join(os.tmpdir(), 'moovie-report-'));
-    const args = [
-      ':app:desktopTest',
-      '--tests', '*HosterHealthProbeTest',
-      '--tests', '*ProviderHealthProbeTest',
-      '--tests', '*QuickCoverageProbeTest',
-      '--tests', '*DomainHealthProbeTest',
-      '--tests', '*RedundancyReportProbeTest',
-      '--tests', '*HosterUrlsProbeTest',
-      '-Dmoovie.probe=1',
-      `-Dmoovie.report=${sortie}`,
-      '--rerun-tasks',
-    ];
-    console.log(`[relevé] ${new Date().toISOString()} : démarrage…`);
-
-    const p = spawn(config.gradle, args, { cwd: RACINE });
-    let journal = '';
-    p.stdout.on('data', (d) => { journal += d; });
-    p.stderr.on('data', (d) => { journal += d; });
-
-    p.on('error', (e) => {
-      enCours = false;
-      console.error(`[relevé] impossible de lancer Gradle : ${e.message}`);
-      resolve({ error: e.message });
-    });
-
-    p.on('close', () => {
-      enCours = false;
-      const hosters = litJson(path.join(sortie, 'hosters.json'));
-      const providers = litJson(path.join(sortie, 'providers.json'));
-      const coverage = litJson(path.join(sortie, 'coverage.json'));
-      const domains = litJson(path.join(sortie, 'domains.json'));
-      const redundancy = diagnostic.redondanceDe(litJson(path.join(sortie, 'redundancy.json')));
-      const hostercoverage = diagnostic.couvertureHebergeursDe(litJson(path.join(sortie, 'hostercoverage.json')));
-      fs.rmSync(sortie, { recursive: true, force: true });
-
-      if (!hosters && !providers) {
-        // Gradle a pu « réussir » sans que les sondes écrivent : sans rapport il
-        // n'y a pas de relevé, et surtout pas un relevé vide, qu'on lirait comme
-        // « tout est mort ».
-        const queue = journal.split('\n').slice(-15).join('\n');
-        console.error(`[relevé] aucun rapport produit.\n${queue}`);
-        return resolve({ error: 'aucun rapport produit' });
-      }
-
-      const instantane = {
-        at: new Date().toISOString(),
-        hosters: hosters?.hosters ?? [],
-        providers: providers?.providers ?? [],
-        coverage: coverage ? { covered: coverage.covered, total: coverage.total } : null,
-      };
-      // Un relevé sans sonde de domaines n'a pas de clé `domains` : il ressemble
-      // à un ancien relevé, et la comparaison des domaines est simplement sautée.
-      if (domains) instantane.domains = domains.domains ?? [];
-      else console.log('[relevé] pas de domaines.json : relevé sans domaines.');
-      // Même règle pour les deux mesures plus récentes : absentes, elles n'ont
-      // pas de clé, et leur comparaison est sautée sans effacer la référence.
-      if (redundancy) instantane.redundancy = redundancy;
-      else console.log('[relevé] pas de redundancy.json : relevé sans redondance.');
-      if (hostercoverage) instantane.hostercoverage = hostercoverage;
-      else console.log('[relevé] pas de hostercoverage.json : relevé sans couverture des hébergeurs.');
-
-      const historique = litHistorique();
-      const hist = [...historique, instantane];
-      const avant = diagnostic.reference(hist, hist.length - 1);
-      for (const genre of diagnostic.genresSuspendus(avant, instantane)) {
-        console.log(`[relevé] la forme du relevé « ${genre} » a changé : comparaison suspendue pour ce passage`);
-      }
-      const evts = diagnostic.evenementsDe(hist, hist.length - 1, listeFichiersKt());
-      ajoute(instantane);
-
-      if (!avant) console.log('[relevé] premier relevé : référence posée, aucune alerte.');
-      else if (evts.length) previens(diagnostic.composeAlerte(evts, instantane));
-
-      const bascules = evts.filter((e) => e.type === 'bascule').length;
-      console.log(
-        `[relevé] terminé : ${instantane.hosters.filter((h) => h.alive).length}/` +
-        `${instantane.hosters.length} hébergeurs vivants, ${bascules} bascule(s), ` +
-        `${evts.length - bascules} redirection(s) à ajouter`,
-      );
-      resolve({ snapshot: instantane, events: evts });
-    });
-  });
+function hoteAutorise(req, config) {
+  const hote = String(req.headers.host ?? '').trim().toLowerCase();
+  if (!hote) return false;
+  const autorises = Array.isArray(config.allowedHosts) && config.allowedHosts.length
+    ? config.allowedHosts
+    : [`127.0.0.1:${req.socket.localPort}`, `localhost:${req.socket.localPort}`, `[::1]:${req.socket.localPort}`];
+  return autorises.includes(hote);
 }
 
-function litJson(f) {
-  try {
-    return JSON.parse(fs.readFileSync(f, 'utf8'));
-  } catch {
-    return null;
-  }
-}
+/**
+ * Le serveur HTTP. Sans effet de bord à la construction : rien n'écoute avant
+ * `listen`, ce qui permet de le démarrer sur un port libre dans les tests.
+ */
+function creeServeur({ config, sondes, controle, publicDir = PUBLIC }) {
+  const outils = creeOutils(sondes);
 
-/** Les fichiers `.kt` de `app/src`, relatifs à la racine, pour nommer les fichiers à corriger. */
-function listeFichiersKt() {
-  const sortie = [];
-  const marche = (dossier) => {
-    let entrees;
-    try {
-      entrees = fs.readdirSync(dossier, { withFileTypes: true });
-    } catch {
+  async function mcp(req, res) {
+    if (req.method !== 'POST') {
+      res.writeHead(405, { Allow: 'POST' }).end();
       return;
     }
-    for (const e of entrees) {
-      const p = path.join(dossier, e.name);
-      if (e.isDirectory()) {
-        if (e.name !== 'build') marche(p);
-      } else if (e.name.endsWith('.kt')) {
-        sortie.push(path.relative(RACINE, p).split(path.sep).join('/'));
-      }
+    // Un formulaire de navigateur envoie du text/plain sans pré-vol : l'exiger
+    // ferme la porte à une page web qui déclencherait un relevé en silence.
+    const type = String(req.headers['content-type'] ?? '').toLowerCase();
+    if (!type.startsWith('application/json')) {
+      json(res, 415, erreur(null, ERREUR.requete, 'Content-Type application/json attendu'));
+      return;
     }
-  };
-  marche(path.join(RACINE, 'app', 'src'));
-  return sortie;
-}
-
-// ── L'historique ────────────────────────────────────────────────────────────
-
-function ajoute(instantane) {
-  fs.mkdirSync(path.dirname(HISTORIQUE), { recursive: true });
-  fs.appendFileSync(HISTORIQUE, JSON.stringify(instantane) + '\n');
-}
-
-function litHistorique() {
-  if (!fs.existsSync(HISTORIQUE)) return [];
-  return fs.readFileSync(HISTORIQUE, 'utf8')
-    .split('\n')
-    .filter(Boolean)
-    .map((l) => { try { return JSON.parse(l); } catch { return null; } })
-    .filter(Boolean);
-}
-
-// ── L'alerte ────────────────────────────────────────────────────────────────
-
-function previens(contenu) {
-  if (!contenu) return;
-  if (!config.webhookUrl) {
-    console.log('[alerte] aucun webhook configuré : bascules non notifiées');
-    return;
-  }
-  const corps = JSON.stringify({ username: 'Moo-vie · sources', content: contenu });
-
-  const req = https.request(
-    config.webhookUrl,
-    { method: 'POST', headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(corps) } },
-    (res) => {
-      // Discord répond 204 sans corps quand tout va bien.
-      if (res.statusCode >= 200 && res.statusCode < 300) console.log('[alerte] envoyée');
-      else console.error(`[alerte] refusée : HTTP ${res.statusCode}`);
-      res.resume();
-    },
-  );
-  // Une alerte qui échoue ne doit pas tuer le service : le relevé, lui, est
-  // écrit, et c'est lui qui porte l'information.
-  req.on('error', (e) => console.error(`[alerte] échec réseau : ${e.message}`));
-  req.end(corps);
-}
-
-// ── Le serveur ──────────────────────────────────────────────────────────────
-
-const serveur = http.createServer((req, res) => {
-  const url = new URL(req.url, `http://${req.headers.host}`);
-
-  if (url.pathname === '/api/history') {
-    return json(res, litHistorique());
-  }
-  if (url.pathname === '/api/events') {
-    return json(res, diagnostic.evenements(litHistorique(), listeFichiersKt()));
-  }
-  if (url.pathname === '/api/run' && req.method === 'POST') {
-    releve().then((r) => json(res, r));
-    return;
-  }
-  if (url.pathname === '/api/status') {
-    return json(res, { running: enCours, intervalHours: config.intervalHours, alerting: Boolean(config.webhookUrl) });
+    let corps;
+    try {
+      corps = await lisCorps(req);
+    } catch (e) {
+      json(res, e.status ?? 400, erreur(null, ERREUR.requete, e.message));
+      return;
+    }
+    let message;
+    try {
+      message = JSON.parse(corps);
+    } catch {
+      json(res, 200, erreur(null, ERREUR.parse, 'JSON invalide'));
+      return;
+    }
+    const reponse = await traiteMcp(message, { outils, info: INFO });
+    if (reponse === null) {
+      res.writeHead(202).end();
+      return;
+    }
+    json(res, 200, reponse);
   }
 
-  const fichier = url.pathname === '/' ? 'index.html' : url.pathname.replace(/^\//, '');
-  const chemin = path.join(ICI, 'public', fichier);
-  // Ne jamais sortir de public/ : ce serveur écoute sur la machine où vit le
-  // keystore, et un `../` bien placé lirait n'importe quel fichier.
-  if (!chemin.startsWith(path.join(ICI, 'public')) || !fs.existsSync(chemin)) {
-    res.writeHead(404).end('introuvable');
-    return;
+  function statique(res, pathname) {
+    const fichier = pathname === '/' ? 'index.html' : pathname.replace(/^\//, '');
+    const chemin = path.resolve(publicDir, fichier);
+    // Ne jamais sortir de public/ : ce serveur tourne là où vivent les secrets.
+    const dedans = chemin.startsWith(publicDir + path.sep);
+    if (!dedans || !fs.existsSync(chemin) || !fs.statSync(chemin).isFile()) {
+      res.writeHead(404).end('introuvable');
+      return;
+    }
+    const type = fichier.endsWith('.html') ? 'text/html; charset=utf-8' : 'text/plain; charset=utf-8';
+    res.writeHead(200, { 'Content-Type': type }).end(fs.readFileSync(chemin));
   }
-  const type = fichier.endsWith('.html') ? 'text/html; charset=utf-8' : 'text/plain; charset=utf-8';
-  res.writeHead(200, { 'Content-Type': type }).end(fs.readFileSync(chemin));
-});
 
-function json(res, data) {
-  res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' }).end(JSON.stringify(data));
-}
+  async function traite(req, res) {
+    const url = new URL(req.url, 'http://local');
 
-// Démarré seulement en exécution directe : requis comme module, il ne doit pas
-// ouvrir de port.
-if (require.main === module) {
-  serveur.listen(config.port, '127.0.0.1', () => {
-    console.log(`Moo-vie · sources : http://127.0.0.1:${config.port}`);
-    console.log(`  relevé toutes les ${config.intervalHours} h · alerte ${config.webhookUrl ? 'activée' : 'désactivée'}`);
-    if (config.runOnStart) releve();
-    setInterval(releve, Math.max(1, config.intervalHours) * 3600 * 1000);
+    // Ouvert : le conteneur doit répondre à sa sonde de santé sans jeton.
+    if (url.pathname === '/healthz') return json(res, 200, { status: 'ok' });
+
+    // Sans Access, seule l'adresse de bouclage protège le service. Une page web
+    // qui fait pointer son propre nom vers 127.0.0.1 (rebinding DNS) devient
+    // same-origin et enverrait du JSON sans pré-vol : l'en-tête Host, lui,
+    // garde son nom à elle. On n'accepte que les noms attendus.
+    if (!config.requireCfAccess && !hoteAutorise(req, config)) {
+      return json(res, 403, { error: 'en-tête Host non autorisé (voir allowedHosts)' });
+    }
+
+    const acces = await controle.verifie(req.headers);
+    if (!acces.ok) return json(res, 403, { error: acces.raison });
+
+    if (url.pathname === '/mcp') return mcp(req, res);
+    if (url.pathname === '/api/history') return json(res, 200, sondes.litHistorique());
+    if (url.pathname === '/api/events') return json(res, 200, sondes.evenements());
+    if (url.pathname === '/api/status') {
+      return json(res, 200, {
+        running: sondes.estOccupe(),
+        intervalHours: config.intervalHours,
+        alerting: Boolean(config.webhookUrl),
+        hosterStates: sondes.classement(),
+      });
+    }
+    if (url.pathname === '/api/run' && req.method === 'POST') {
+      // Même défense que /mcp : un formulaire de navigateur ne peut envoyer ni
+      // application/json ni en-tête personnalisé sans pré-vol CORS. Sans cela,
+      // une page web ouverte sur le poste déclencherait un relevé en silence.
+      const type = String(req.headers['content-type'] ?? '').toLowerCase();
+      if (!type.startsWith('application/json') && req.headers['x-moovie-run'] !== '1') {
+        return json(res, 415, { error: 'Content-Type application/json ou en-tête X-Moovie-Run: 1 attendu' });
+      }
+      return json(res, 200, await sondes.releve());
+    }
+    return statique(res, url.pathname);
+  }
+
+  return http.createServer((req, res) => {
+    traite(req, res).catch((e) => {
+      console.error(`[serveur] ${e.message}`);
+      if (!res.headersSent) json(res, 500, { error: 'erreur interne' });
+    });
   });
 }
 
-module.exports = { releve, litHistorique, listeFichiersKt };
+function main() {
+  let config;
+  try {
+    config = chargeConfig({ ici: ICI, racine: RACINE });
+  } catch (e) {
+    console.error(`[config] ${e.message}`);
+    process.exit(2);
+  }
+
+  if (config.runner === 'bundle' && !fs.existsSync(path.join(config.bundleDir, 'run-probes.sh'))) {
+    console.warn(`[config] ${path.join(config.bundleDir, 'run-probes.sh')} introuvable : les relevés échoueront`);
+  }
+
+  const sondes = creeSondes({ config, racine: RACINE });
+  const controle = creeControleAcces({
+    requis: config.requireCfAccess,
+    equipe: config.cfTeamDomain,
+    aud: config.cfAud,
+  });
+  const serveur = creeServeur({ config, sondes, controle });
+
+  serveur.listen(config.port, config.host, () => {
+    console.log(`Moo-vie · sources : http://${config.host}:${config.port}`);
+    console.log(
+      `  runner ${config.runner} · relevé toutes les ${config.intervalHours} h · ` +
+      `alerte ${config.webhookUrl ? 'activée' : 'désactivée'} · ` +
+      `Cloudflare Access ${config.requireCfAccess ? 'exigé' : 'non exigé'}`,
+    );
+    const releveProgramme = () => sondes.releve().then((r) => {
+      if (r.error) console.log(`[relevé] ignoré : ${r.error}`);
+    });
+    if (config.runOnStart) releveProgramme();
+    setInterval(releveProgramme, Math.max(1, config.intervalHours) * 3600 * 1000);
+  });
+}
+
+// Démarré seulement en exécution directe : requis comme module, il n'ouvre
+// aucun port et ne lit aucune configuration.
+if (require.main === module) main();
+
+module.exports = { creeServeur };

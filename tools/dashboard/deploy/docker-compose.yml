@@ -1,0 +1,59 @@
+# Tableau de bord des sources, sur le Raspberry Pi 5 (hsh-pi).
+#
+# Ce fichier se copie sur le Pi dans /opt/moovie-sources/, à côté du fichier
+# d'environnement dashboard.env (hors dépôt, jamais commité). Voir README.md.
+#
+# Aucun port publié : le service n'est joignable que par cloudflared, sur le
+# réseau Docker moovie-net, à l'adresse moovie-dashboard:7788.
+
+services:
+  moovie-dashboard:
+    image: moovie-dashboard:latest
+    container_name: moovie-dashboard
+    restart: unless-stopped
+    # Pour que SIGTERM arrête proprement le serveur et ses sondes (PID 1).
+    init: true
+
+    # Secrets (webhook Discord, audience Cloudflare Access) : ce fichier est
+    # hors dépôt. Une variable définie ici l'emporte sur celle du fichier.
+    env_file:
+      - /opt/moovie-sources/dashboard.env
+
+    environment:
+      MOOVIE_SOURCES_HOST: "0.0.0.0"
+      MOOVIE_SOURCES_PORT: "7788"
+      MOOVIE_SOURCES_INTERVAL_HOURS: "1"
+      MOOVIE_SOURCES_RUNNER: "bundle"
+      MOOVIE_SOURCES_BUNDLE_DIR: "/opt/moovie/probe-bundle"
+      MOOVIE_SOURCES_DATA_DIR: "/data"
+      MOOVIE_SOURCES_REQUIRE_CF_ACCESS: "1"
+
+    volumes:
+      # Historique (history.jsonl) et rapports des sondes.
+      - moovie-dashboard-data:/data
+
+    networks:
+      - moovie-net
+
+    # Le hub domotique partage ce Pi : plafonner le service.
+    deploy:
+      resources:
+        limits:
+          cpus: "2"
+          memory: 2g
+
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+networks:
+  moovie-net:
+    # Créé par la pile cloudflared, à ne pas recréer ici.
+    external: true
+    name: moovie-net
+
+volumes:
+  moovie-dashboard-data:
+    name: moovie-dashboard-data

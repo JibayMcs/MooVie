@@ -35,8 +35,11 @@ echo ">> Relevé en cours (neuf titres, comptez deux à trois minutes)…"
 cd "$RACINE"
 # `|| true` : la sonde n'échoue pas quand une source tombe — c'est le rapport
 # qui le dit. Faire échouer Gradle masquerait le relevé derrière une pile.
+# `--rerun` ne relance que la tâche de test, pas la compilation : la sonde
+# s'exécute vraiment (app/build.gradle.kts la rend de toute façon non
+# cacheable dès que moovie.probe est présent), sans tout recompiler.
 ./gradlew :app:desktopTest --tests "*QuickCoverageProbeTest*" \
-  -Dmoovie.probe=1 --rerun-tasks 2>&1 |
+  --rerun -Dmoovie.probe=1 2>&1 |
   awk '/CONTRÔLE RAPIDE DES SOURCES/ {garde=1}
        garde && /^[[:space:]]*(Deprecated Gradle|BUILD |[0-9]+ actionable)/ {exit}
        garde {sub(/^[[:space:]]+/, ""); print}' > "$COURANT" || true

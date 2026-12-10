@@ -6,7 +6,12 @@
 
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
+const path = require('node:path');
 const diag = require('./diagnose.js');
+const { connaissancesHebergeurs, listeNonPrisEnCharge } = require('./lib/hebergeurs.js');
+
+/** Ce que le code de l'app dit des hébergeurs, en réduit. */
+const CONNUS = { extracteurs: new Set(['dood', 'uqload', 'voe']), nonPris: new Set(['netu']) };
 
 const FICHIER_FSTREAM = 'app/src/commonMain/kotlin/fr/moovie/tv/data/sources/FstreamProvider.kt';
 const FICHIER_UQLOAD = 'app/src/jvmCommon/kotlin/fr/moovie/tv/data/sources/host/UqloadExtractor.kt';
@@ -139,8 +144,8 @@ test('sans fichier trouvé, le code du provider est nommé seul', () => {
 
 test('catalogue tombé dont le domaine est en défi : anti-bot, sans backend', () => {
   const e = diag.diagnostique(
-    { kind: 'catalogue', name: 'wiflix', alive: false },
-    releve('t', { domains: [d('wiflix', 'https://apis.wavewatch.cc', 'challenge')] }),
+    { kind: 'catalogue', name: 'catalogue-factice', alive: false },
+    releve('t', { domains: [d('catalogue-factice', 'https://catalogue-factice.example', 'challenge')] }),
     [],
   );
   assert.ok(e.includes('anti-bot'));
@@ -161,10 +166,12 @@ test("hébergeur tombé : extracteur à vérifier, fichier nommé si présent", 
   assert.ok(e.includes("→ release de l'app"));
 });
 
-test("hébergeur de retour : la piste UNSUPPORTED_HOSTERS, les autres retours restent nus", () => {
-  const retour = diag.diagnostique({ kind: 'hébergeur', name: 'voe', alive: true }, releve('t'), []);
-  assert.ok(retour.includes('retirer « voe » de UNSUPPORTED_HOSTERS'));
-  assert.equal(diag.diagnostique({ kind: 'catalogue', name: 'fstream', alive: true }, releve('t'), []), '');
+test('hébergeur de retour : la piste UNSUPPORTED_HOSTERS seulement pour un nom de la liste', () => {
+  const retour = (name, connus) => diag.diagnostique({ kind: 'hébergeur', name, alive: true }, releve('t'), [], connus);
+  assert.ok(retour('netu', CONNUS).includes('retirer « netu » de UNSUPPORTED_HOSTERS'));
+  assert.equal(retour('voe', CONNUS), '');
+  assert.equal(retour('netu'), '', 'liste non lue : aucune piste');
+  assert.equal(diag.diagnostique({ kind: 'catalogue', name: 'fstream', alive: true }, releve('t'), [], CONNUS), '');
 });
 
 test('fichierAttendu ignore la casse et la ponctuation', () => {
@@ -380,5 +387,251 @@ test("le message d'alerte résume la redondance et les hébergeurs manquants", (
   b.hosters = [h('uqload', false)];
   const msg = diag.composeAlerte(evts([a, b]), b);
   assert.match(msg, /Redondance : \*\*1\*\*/);
-  assert.match(msg, /Hébergeurs Movix non lus : \*\*1\*\*/);
+  assert.match(msg, /Hébergeurs servis non lus : \*\*1\*\*/);
+});
+
+// ── Les cinq états des hébergeurs ──────────────────────────────────────────
+
+/** Un hébergeur tel que la sonde le rend, avec ses mesures de prise en charge. */
+const hb = (name, alive, extra = {}) => ({ name, alive, playable: alive ? 1 : 0, resolved: 0, tested: 1, links: 1, supported: true, gated: false, ...extra });
+
+test('etatHebergeur : vivant, tombé, en panne, protégé, non pris en charge', () => {
+  const passe = [{ at: 't0', hosters: [hb('voe', true)] }];
+  assert.equal(diag.etatHebergeur(hb('voe', true), passe), 'vivant');
+  assert.equal(diag.etatHebergeur(hb('voe', false), passe), 'tombe', 'lisible avant, plus maintenant');
+  assert.equal(diag.etatHebergeur(hb('voe', false), []), 'en_panne', 'jamais lisible dans l historique');
+  assert.equal(diag.etatHebergeur(hb('voe', false, { supported: false }), passe), 'non_pris_en_charge');
+  assert.equal(diag.etatHebergeur(hb('filemoon', false, { supported: false, gated: true }), passe), 'protege');
+});
+
+test('etatHebergeur : une entrée sans supported ni gated (ancienne sonde) garde l ancien classement', () => {
+  const ancienne = { name: 'voe', alive: false, playable: 0, resolved: 0, tested: 1 };
+  assert.equal(diag.etatHebergeur(ancienne, []), 'en_panne');
+  assert.equal(diag.etatHebergeur(ancienne, [{ hosters: [{ name: 'voe', alive: true }] }]), 'tombe');
+});
+
+test('un hébergeur protégé se range hors du rouge, même après avoir été lisible', () => {
+  const avant = [{ at: 't0', hosters: [hb('filemoon', true)] }];
+  const apres = { at: 't1', hosters: [hb('filemoon', false, { supported: false, gated: true, links: 4 })] };
+  const e = diag.evenementsDe([...avant, apres], 1, []);
+  assert.equal(e.length, 1);
+  assert.equal(e[0].etat, 'protege');
+  assert.match(e[0].action, /contrôle d'accès documenté/);
+  const message = diag.composeAlerte(e, apres);
+  assert.match(message, /🔒 \*\*Protégé\*\*/);
+  assert.doesNotMatch(message, /Tombé/, 'pas de rouge pour un refus volontaire');
+});
+
+test('un hébergeur tombé alerte sous « Tombé », avec son diagnostic d extracteur', () => {
+  const avant = [{ at: 't0', hosters: [hb('voe', true)] }];
+  const apres = { at: 't1', hosters: [hb('voe', false)] };
+  const e = diag.evenementsDe([...avant, apres], 1, [FICHIER_UQLOAD]);
+  assert.equal(e[0].etat, 'tombe');
+  assert.match(e[0].action, /extracteur à vérifier/);
+  assert.match(diag.composeAlerte(e, apres), /🔴 \*\*Tombé\*\*/);
+});
+
+test('un hébergeur non pris en charge ou en panne ne bascule jamais sans être passé par vivant', () => {
+  const a = { at: 't0', hosters: [hb('sendvid', false, { supported: false, links: 9 }), hb('vidoza', false)] };
+  const b = { at: 't1', hosters: [hb('sendvid', false, { supported: false, links: 12 }), hb('vidoza', false)] };
+  assert.equal(evts([a, b]).length, 0);
+});
+
+test('classeHebergeurs : tombé et en panne d abord, protégés et non pris en charge repliés par liens servis', () => {
+  const hist = [
+    { at: 't0', hosters: [hb('uqload', true), hb('voe', true), hb('vidoza', true)] },
+    {
+      at: 't1',
+      hosters: [
+        hb('uqload', false),
+        hb('voe', true),
+        hb('vidhide', false),
+        hb('sendvid', false, { supported: false, links: 3 }),
+        hb('filemoon', false, { supported: false, gated: true, links: 12 }),
+        hb('netu', false, { supported: false, links: 40 }),
+      ],
+    },
+  ];
+  const c = diag.classeHebergeurs(hist, 1);
+  assert.deepEqual(c.tombe.map((x) => x.name), ['uqload']);
+  assert.deepEqual(c.en_panne.map((x) => x.name), ['vidhide']);
+  assert.deepEqual(c.vivant.map((x) => x.name), ['voe']);
+  assert.deepEqual(c.replies.map((x) => x.name), ['netu', 'filemoon', 'sendvid'], 'par liens servis, décroissants');
+  assert.deepEqual(c.replies.map((x) => x.etat), ['non_pris_en_charge', 'protege', 'non_pris_en_charge']);
+  assert.equal(diag.classeHebergeurs([], 0), null);
+});
+
+test('composeAlerte : le total des hébergeurs ne compte que ceux pris en charge', () => {
+  const avant = [{ at: 't0', hosters: [hb('voe', true)] }];
+  const apres = {
+    at: 't1',
+    hosters: [hb('voe', false), hb('sendvid', false, { supported: false }), hb('filemoon', false, { supported: false, gated: true })],
+  };
+  const message = diag.composeAlerte(diag.evenementsDe([...avant, apres], 1, [FICHIER_UQLOAD]), apres) ?? '';
+  assert.match(message, /Hébergeurs vivants : \*\*0\/1\*\* \(pris en charge\)/, 'sendvid et filemoon ne comptent pas');
+});
+
+// ── Notification : seulement les chutes confirmées ─────────────────────────
+
+test('une chute ne notifie qu au relevé suivant, et seulement si elle dure', () => {
+  const ok = releve('t0', { providers: [p('fstream', true), p('autre', true)] });
+  const tombe = releve('t1', { providers: [p('fstream', false), p('autre', true)] });
+  const dure = releve('t2', { providers: [p('fstream', false), p('autre', true)] });
+  const encore = releve('t3', { providers: [p('fstream', false), p('autre', true)] });
+  const hist = [ok, tombe, dure, encore];
+  assert.deepEqual(diag.chutesConfirmees(hist, 1), [], 'pas de message au premier relevé en panne');
+  const c = diag.chutesConfirmees(hist, 2);
+  assert.deepEqual(c.map((e) => e.name), ['fstream']);
+  assert.match(diag.composeAlerte(c, dure), /🔴 \*\*Tombé\*\*/);
+  assert.deepEqual(diag.chutesConfirmees(hist, 3), [], 'une panne qui dure ne renotifie pas');
+});
+
+test('une chute isolée suivie d un retour ne notifie rien, le retour non plus', () => {
+  const hist = [
+    releve('t0', { providers: [p('fstream', true)] }),
+    releve('t1', { providers: [p('fstream', false)] }),
+    releve('t2', { providers: [p('fstream', true)] }),
+  ];
+  assert.deepEqual(diag.chutesConfirmees(hist, 1), []);
+  assert.deepEqual(diag.chutesConfirmees(hist, 2), []);
+});
+
+test('tout au vert sans bascule : aucune notification', () => {
+  const hist = [releve('t0'), releve('t1'), releve('t2')];
+  assert.deepEqual(diag.chutesConfirmees(hist, 2), []);
+});
+
+test('une redondance perdue à cause d un catalogue retiré du code ne notifie pas', () => {
+  const r = (at, n, cats, providers) => {
+    const s = avecMesures(at, { redundancy: [red('Dune', { VF: n }, { VF: cats })] });
+    s.providers = providers;
+    return s;
+  };
+  const avec = [p('ancien', true), p('reste', true)];
+  const sans = [p('reste', true)];
+  const hist = [
+    r('t0', 2, ['ancien', 'reste'], avec),
+    r('t1', 1, ['reste'], sans),
+    r('t2', 1, ['reste'], sans),
+  ];
+  assert.equal(diag.catalogueRetire(diag.evenementsDe(hist, 1)[0], hist[1]), true);
+  assert.deepEqual(diag.chutesConfirmees(hist, 2), []);
+
+  // Le même titre qui perd un catalogue toujours présent mais muet, lui, notifie.
+  const panne = [
+    r('t0', 2, ['a', 'reste'], [p('a', true), p('reste', true)]),
+    r('t1', 1, ['reste'], [p('a', true), p('reste', true)]),
+    r('t2', 1, ['reste'], [p('a', true), p('reste', true)]),
+  ];
+  assert.deepEqual(diag.chutesConfirmees(panne, 2).map((e) => e.kind), ['redondance']);
+});
+
+// ── Hébergeur en panne chez lui (pages en 5xx) ─────────────────────────────
+
+test("un hébergeur dont toutes les pages répondent 5xx : panne chez lui, pas d'extracteur à vérifier", () => {
+  const vivant = { ...h('vidzy', true), pageDown: 0 };
+  const panne = { ...h('vidzy', false), playable: 0, resolved: 0, tested: 3, pageDown: 3 };
+  const hist = [
+    { ...releve('t0', { hosters: [vivant] }), hostercoverage: [cov('vidzy.org', 3)] },
+    { ...releve('t1', { hosters: [panne] }), hostercoverage: [cov('vidzy.org', 0, { failed: 3 })] },
+  ];
+  const e = evts(hist, [FICHIER_UQLOAD]);
+  const heb = e.find((x) => x.kind === 'hébergeur');
+  const couv = e.find((x) => x.kind === 'couverture');
+  assert.match(heb.action, /serveur de l'hébergeur en panne/);
+  assert.match(couv.action, /serveur de l'hébergeur en panne/);
+  assert.doesNotMatch(heb.action, /extracteur à vérifier/);
+});
+
+test("une seule page en 5xx, ou un relevé ancien sans pageDown : l'extracteur reste à vérifier", () => {
+  assert.equal(diag.hebergeurEnPanneChezLui({ resolved: 0, tested: 3, pageDown: 1 }), false);
+  assert.equal(diag.hebergeurEnPanneChezLui({ resolved: 0, tested: 3 }), false);
+  assert.equal(diag.hebergeurEnPanneChezLui({ resolved: 1, tested: 3, pageDown: 3 }), false);
+  assert.equal(diag.hebergeurEnPanneChezLui({ resolved: 0, tested: 3, pageDown: 3 }), true);
+});
+
+// ── Fausses bascules du 10/12/2026 ─────────────────────────────────────────
+
+const NOMS = ['dood', 'uqload', 'voe'];
+const tous = (alive, extra) => NOMS.map((n) => hb(n, alive, extra));
+const sequence = (milieu) => [
+  { at: 't0', hosters: tous(true), providers: [] },
+  { at: 't1', hosters: milieu, providers: [] },
+  { at: 't2', hosters: tous(true), providers: [] },
+];
+
+for (const [cas, milieu] of [
+  ['absent du relevé', []],
+  ['sans aucun lien servi ni testé', tous(false, { links: 0, tested: 0, supported: false })],
+  ['aux liens non revendiqués (non_pris_en_charge)', tous(false, { supported: false })],
+]) {
+  test(`vivant, ${cas}, vivant : aucune bascule ni notification`, () => {
+    const hist = sequence(milieu);
+    for (const connus of [CONNUS, undefined]) {
+      assert.deepEqual(diag.evenements(hist, [], connus), []);
+      assert.deepEqual(diag.chutesConfirmees(hist, 2, [], connus), []);
+    }
+  });
+}
+
+test('un hébergeur qui a un extracteur reste supported, jamais non_pris_en_charge', () => {
+  const hist = sequence(tous(false, { supported: false }));
+  const c = diag.classeHebergeurs(hist, 1, CONNUS);
+  assert.deepEqual(c.replies, []);
+  assert.deepEqual(c.tombe.map((x) => [x.name, x.supported]), NOMS.map((n) => [n, true]));
+});
+
+test('un nom de UNSUPPORTED_HOSTERS ou protégé n est pas requalifié par un extracteur', () => {
+  const connus = { extracteurs: new Set(['netu', 'filemoon']), nonPris: new Set(['netu']) };
+  assert.equal(diag.priseEnCharge(hb('netu', false, { supported: false }), connus), false);
+  assert.equal(diag.priseEnCharge(hb('filemoon', false, { supported: false, gated: true }), connus), false);
+});
+
+test('un nom de la liste qui revit bascule, avec sa piste', () => {
+  const hist = [
+    { at: 't0', hosters: [hb('netu', false, { supported: false })] },
+    { at: 't1', hosters: [hb('netu', true, { supported: false })] },
+  ];
+  const e = diag.evenements(hist, [], CONNUS);
+  assert.equal(e.length, 1);
+  assert.match(e[0].action, /retirer « netu » de UNSUPPORTED_HOSTERS/);
+});
+
+test('une vraie chute d un hébergeur pris en charge se confirme toujours au relevé suivant', () => {
+  const hist = [
+    { at: 't0', hosters: [hb('voe', true)] },
+    { at: 't1', hosters: [hb('voe', false)] },
+    { at: 't2', hosters: [hb('voe', false)] },
+  ];
+  assert.deepEqual(diag.chutesConfirmees(hist, 2, [], CONNUS).map((e) => e.name), ['voe']);
+});
+
+// ── Lecture des sources Kotlin ─────────────────────────────────────────────
+
+test('les sources du dépôt : dood, uqload et voe ont un extracteur et ne sont pas dans la liste', () => {
+  const racine = path.resolve(__dirname, '..', '..');
+  const base = 'app/src/commonMain/kotlin/fr/moovie/tv';
+  const fichiers = [
+    `${base}/core/sources/usecase/HosterSupport.kt`,
+    `${base}/data/sources/DoodStreamExtractor.kt`,
+    `${base}/data/sources/UqloadExtractor.kt`,
+    `${base}/data/sources/VoeExtractor.kt`,
+  ];
+  const connus = connaissancesHebergeurs(racine, fichiers);
+  for (const nom of NOMS) {
+    assert.ok(connus.extracteurs.has(nom), nom);
+    assert.ok(!connus.nonPris.has(nom), nom);
+    assert.equal(diag.priseEnCharge(hb(nom, false, { supported: false }), connus), true);
+  }
+  assert.ok(connus.nonPris.has('netu'));
+  assert.ok(connus.nonPris.has('video'), 'la liste est lue jusqu au bout, parenthèses des commentaires comprises');
+});
+
+test('listeNonPrisEnCharge ignore les noms cités en commentaire ; liste introuvable : vide', () => {
+  const source = `val UNSUPPORTED_HOSTERS: Set<String> = setOf(
+    // retiré (voir "voe")
+    "Netu",
+)`;
+  assert.deepEqual(listeNonPrisEnCharge(source), ['netu']);
+  assert.deepEqual(listeNonPrisEnCharge(''), []);
 });
