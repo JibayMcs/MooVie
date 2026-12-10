@@ -13,7 +13,7 @@ import kotlin.test.assertEquals
  * Veev : la langue épinglée doit accompagner l'extraction **et** la lecture.
  *
  * Le CDN lie le jeton du flux à l'`Accept-Language` de la requête qui l'a obtenu
- * (Movix, `CLUSTER_ACCEPT_LANGUAGE`). Sans elle des deux côtés, le flux rendu
+ * (même valeur que les autres extracteurs). Sans elle des deux côtés, le flux rendu
  * était refusé alors que l'URL était la bonne.
  */
 class VeevHeadersTest {
@@ -44,12 +44,12 @@ class VeevHeadersTest {
     }
 
     @Test
-    fun `veev rend au flux l'origine de la lecture comme Movix`() = runTest {
+    fun `veev rend au flux l'origine fixe de la lecture`() = runTest {
         val gw = Fake { r ->
             if ("/dl?" in r.url) HttpResponse(200, r.url, body = res("veev/dl.json"))
             else HttpResponse(200, r.url, body = res("veev/embed.html"))
         }
-        // Un lien doods ou poophq est joué avec l'origine veev.to, comme dans Movix.
+        // Un lien doods ou poophq est joué avec l'origine veev.to, celle du CDN partagé.
         val s = VeevExtractor(gw).extract(EmbedLink("https://doods.to/e/y4yg7fm57fyt", "veev", "VF"))!!
 
         assertEquals("https://veev.to/", s.headers["Referer"])

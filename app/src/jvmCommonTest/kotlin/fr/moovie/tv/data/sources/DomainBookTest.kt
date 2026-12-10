@@ -1,12 +1,29 @@
 package fr.moovie.tv.data.sources
 
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.longPreferencesKey
+import androidx.datastore.preferences.core.preferencesOf
+import androidx.datastore.preferences.core.stringPreferencesKey
+import fr.moovie.tv.data.store.overrideStores
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.runCurrent
 import fr.moovie.tv.core.sources.model.MediaRef
 import fr.moovie.tv.core.sources.port.HttpGateway
 import fr.moovie.tv.core.sources.port.HttpRequest
 import fr.moovie.tv.core.sources.port.HttpResponse
 import fr.moovie.tv.data.store.useFileStores
 import fr.moovie.tv.data.store.useInMemoryStores
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
@@ -197,5 +214,94 @@ class DomainBookTest {
             gateway.visites.count { it.endsWith("domains.json") },
             "une requête par fiche ouverte serait un coût permanent pour un fichier qui bouge trois fois par an",
         )
+    }
+
+    // --- Ce que coûte une panne, et un démarrage -----------------------------
+
+    @Test
+    fun `un echec n'est pas retente avant le delai`() = runTest {
+        // Ni copie enregistrée ni accès à GitHub : le cas d'un appareil neuf
+        // hors ligne. Chaque catalogue de chaque fiche demandait l'annuaire et
+        // attendait trois secondes, parce que le délai exigeait une mémoire
+        // non vide pour s'appliquer.
+        val gateway = Gateway(book = null)
+
+        repeat(5) {
+            assertEquals(
+                listOf("https://compile.example"),
+                DomainBook.bases(gateway, "swiftflow", listOf("https://compile.example")),
+            )
+        }
+
+        assertEquals(
+            1,
+            gateway.visites.count { it.endsWith("domains.json") },
+            "un échec doit attendre le délai comme un succès",
+        )
+    }
+
+    @Test
+    fun `des appels concurrents partagent une seule requete`() = runTest {
+        // Au démarrage, une dizaine de catalogues demandent l'annuaire en même
+        // temps. Sur de vrais fils, avec une réponse lente : sans partage,
+        // chacun lancerait la sienne.
+        val requetes = AtomicInteger(0)
+        val gateway = HttpGateway { request ->
+            if (request.url.endsWith("domains.json")) {
+                requetes.incrementAndGet()
+                delay(300)
+                HttpResponse(status = 200, url = request.url, body = annuaire)
+            } else {
+                null
+            }
+        }
+
+        val resultats = withContext(Dispatchers.Default) {
+            (1..20).map {
+                async { DomainBook.base(gateway, "fstream", "https://fs-compile.example") }
+            }.awaitAll()
+        }
+
+        assertEquals(1, requetes.get(), "une seule requête doit partir pour tous les appelants")
+        assertTrue(
+            resultats.all { it == "https://fs-nouveau.example" },
+            "tous les appelants doivent voir l'annuaire lu : $resultats",
+        )
+    }
+
+    @Test
+    fun `une annulation pendant la lecture du disque n'empeche pas de la relire`() = runTest {
+        // La copie enregistrée est fraîche ; GitHub ne répond pas. La première
+        // lecture du disque est annulée en plein vol (l'écran qui la demandait
+        // s'est fermé) : la suivante doit relire cette copie, pas se rabattre
+        // sur le domaine compilé jusqu'au prochain lancement.
+        val ouvert = CompletableDeferred<Unit>()
+        val copie = preferencesOf(
+            stringPreferencesKey("book") to annuaire,
+            longPreferencesKey("fetched_at") to System.currentTimeMillis(),
+        )
+        overrideStores {
+            object : DataStore<Preferences> {
+                override val data: Flow<Preferences> = flow {
+                    ouvert.await()
+                    emit(copie)
+                }
+                override suspend fun updateData(transform: suspend (t: Preferences) -> Preferences) =
+                    transform(copie)
+            }
+        }
+        val gateway = Gateway(book = null)
+
+        val premier = launch { DomainBook.bases(gateway, "swiftflow", listOf("https://compile.example")) }
+        runCurrent()
+        premier.cancel()
+        runCurrent()
+        ouvert.complete(Unit)
+
+        assertEquals(
+            listOf("https://nouveau.example", "https://compile.example"),
+            DomainBook.bases(gateway, "swiftflow", listOf("https://compile.example")),
+        )
+        assertEquals(0, gateway.visites.count { it.endsWith("domains.json") }, "la copie fraîche suffit")
     }
 }

@@ -4,7 +4,6 @@ import fr.moovie.tv.core.sources.model.PlayableStream
 import fr.moovie.tv.core.sources.port.HttpGateway
 import fr.moovie.tv.core.sources.port.HttpMethod
 import fr.moovie.tv.core.sources.port.HttpRequest
-import fr.moovie.tv.core.sources.port.getBody
 import fr.moovie.tv.core.sources.usecase.isDurationAcceptable
 import fr.moovie.tv.core.sources.model.StreamFormat
 import fr.moovie.tv.core.sources.usecase.hlsHeights
@@ -61,8 +60,10 @@ private suspend fun hlsDurationSeconds(http: HttpGateway, stream: PlayableStream
     // écrite nulle part. `streamQuality`, juste en dessous, la pose au même
     // endroit et pour la même raison.
     if (stream.format != StreamFormat.HLS) return null
-    val body = http.getBody(stream.url, stream.headers) ?: return null
-    if (!body.startsWith("#EXTM3U")) return null
+    // Et **borné** comme `streamHeights` : la garde de format repose sur la
+    // parole de l'appelant, qui s'est déjà trompé. Le master et la variante
+    // passent tous deux par la même lecture plafonnée.
+    val body = lisPlaylist(http, stream.url, stream.headers) ?: return null
 
     sumExtInf(body)?.let { return it }
 
@@ -73,7 +74,7 @@ private suspend fun hlsDurationSeconds(http: HttpGateway, stream: PlayableStream
     val absolute = if (variant.startsWith("http")) variant
     else stream.url.substringBefore('?').substringBeforeLast('/') + "/" + variant
 
-    return http.getBody(absolute, stream.headers)?.let { sumExtInf(it) }
+    return lisPlaylist(http, absolute, stream.headers)?.let { sumExtInf(it) }
 }
 
 private fun sumExtInf(playlist: String): Double? {
@@ -119,28 +120,40 @@ suspend fun streamHeights(
         return listOfNotNull(mp4StreamHeight(stream, http))
     }
     if (stream.format != StreamFormat.HLS) return emptyList()
-    // **Borné, et pas seulement gardé par le format.** L'appelant peut se
-    // tromper — l'écran du lecteur desktop a longtemps déclaré HLS une URL de
-    // film en `.mp4` — et la garde ci-dessus le laissait alors charger le film
-    // entier dans une chaîne. Le prix n'était pas une lenteur : le fil restait
-    // à télécharger des gigaoctets, sans expirer puisque les octets arrivaient,
-    // et le pool de coroutines partagé finissait saturé. Tout ce qui en dépend
-    // gelait derrière, DataStore compris — donc l'application.
-    //
-    // Une plage change la nature du risque : sur une playlist, quelques
-    // kilo-octets, on la reçoit entière ; sur un fichier, on s'arrête net.
+    return lisPlaylist(http, stream.url, stream.headers)?.let { hlsHeights(it) } ?: emptyList()
+}
+
+/**
+ * Une playlist HLS, lue sous plafond, ou null si ce n'en est pas une.
+ *
+ * Seule porte d'entrée des manifestes dans la sonde : la durée comme les
+ * définitions passent par ici, pour que la borne ne puisse pas manquer à l'une
+ * des deux.
+ *
+ * **Borné, et pas seulement gardé par le format.** L'appelant peut se
+ * tromper : l'écran du lecteur desktop a longtemps déclaré HLS une URL de film
+ * en `.mp4`, et la garde de format le laissait alors charger le film entier
+ * dans une chaîne. Le prix n'était pas une lenteur : le fil restait à
+ * télécharger des gigaoctets, sans expirer puisque les octets arrivaient, et le
+ * pool de coroutines partagé finissait saturé. Tout ce qui en dépend gelait
+ * derrière, DataStore compris, donc l'application.
+ *
+ * Une plage change la nature du risque : sur une playlist, quelques
+ * kilo-octets, on la reçoit entière ; sur un fichier, on s'arrête net.
+ */
+private suspend fun lisPlaylist(
+    http: HttpGateway,
+    url: String,
+    headers: Map<String, String>,
+): String? {
     val response = http.fetch(
-        HttpRequest(
-            url = stream.url,
-            headers = stream.headers + ("Range" to "bytes=0-$MAX_PLAYLIST_BYTES"),
-        ),
-    ) ?: return emptyList()
-    if (!response.isSuccessful) return emptyList()
-    val body = response.body ?: return emptyList()
+        HttpRequest(url = url, headers = headers + ("Range" to "bytes=0-$MAX_PLAYLIST_BYTES")),
+    ) ?: return null
+    if (!response.isSuccessful) return null
+    val body = response.body ?: return null
     // Un manifeste commence par cette ligne. Sans ce contrôle, les octets d'un
     // MP4 mal étiqueté partiraient dans l'analyseur de playlist.
-    if (!body.trimStart().startsWith("#EXTM3U")) return emptyList()
-    return hlsHeights(body)
+    return body.takeIf { it.trimStart().startsWith("#EXTM3U") }
 }
 
 /**

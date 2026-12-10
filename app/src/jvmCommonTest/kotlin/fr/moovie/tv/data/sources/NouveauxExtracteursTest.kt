@@ -15,7 +15,7 @@ import kotlin.test.assertTrue
 
 /**
  * Veev, vidara, vidmoly : pages et réponses relevées en réel le 01/12/2026
- * (liens frais de api.movix.men), rejouées sans réseau.
+ * (liens frais rendus par les catalogues), rejouées sans réseau.
  */
 class NouveauxExtracteursTest {
 
@@ -125,8 +125,8 @@ class NouveauxExtracteursTest {
     // --- hébergeurs reniflés ------------------------------------------------
 
     @Test
-    fun `les six hebergeurs renifles sont revendiques`() {
-        for (h in listOf("hanerix.com", "lplaygo.com", "morencius.com", "dr0pstream.com", "superplayer.org", "younetu.com")) {
+    fun `les cinq hebergeurs renifles sont revendiques`() {
+        for (h in listOf("hanerix.com", "lplaygo.com", "morencius.com", "dr0pstream.com", "superplayer.org")) {
             assertTrue(ExtractorRegistry.canResolve("https://$h/e/abc"), h)
         }
         assertTrue(ExtractorRegistry.canResolve("https://vidara.to/e/abc"))

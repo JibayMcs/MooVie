@@ -261,7 +261,6 @@ class DomainHealthProbeTest {
             "fstream" to listOf(FstreamProvider.BASE),
             "animesama" to listOf(AnimeSamaProvider.BASE),
             "cinestream" to listOf(CinestreamProvider.BASE),
-            "wiflix" to listOf(WiflixProvider.BASE),
             "coflix" to listOf(CoflixProvider.BASE),
         )
     }

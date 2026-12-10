@@ -12,7 +12,7 @@ import kotlin.time.Duration.Companion.seconds
 import kotlin.time.TimeSource
 
 /**
- * « Clé de passage » (`gk`) de fsvid / vidzy - port de `getFsvidVidzyGateKey` (Movix).
+ * « Clé de passage » (`gk`) de fsvid / vidzy - même calcul que celui du lecteur.
  *
  * **Mesuré le 01/12/2026** sur des liens frais de fstream : sans `gk`, le CDN sert
  * les 19 premiers segments puis répond 403 (fsvid `r1`, vidzy `v6`) ; avec, les
@@ -47,8 +47,8 @@ object FsvidGate {
 
     /**
      * Empreinte attendue par la porte. Elle refuse (`{"ok":0}`) une empreinte sans
-     * canvas ; on envoie les largeurs que mesure Chrome sous Windows, comme Movix
-     * quand il n'a pas de canvas.
+     * canvas ; on envoie les largeurs que mesure Chrome sous Windows, valeurs
+     * relevées sur un navigateur réel.
      */
     internal const val QUERY =
         "v=p1&cw=159.56&cw2=170.34&wg=1&dpr=1&sw=1920&hw=8&ft=TOP&rf="

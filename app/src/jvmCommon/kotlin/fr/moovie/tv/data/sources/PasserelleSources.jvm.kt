@@ -2,6 +2,9 @@ package fr.moovie.tv.data.sources
 
 import fr.moovie.tv.core.sources.port.HttpGateway
 import fr.moovie.tv.data.net.AppDns
+import fr.moovie.tv.data.net.DnsPublic
+import fr.moovie.tv.data.net.FabriqueSocketsPublics
+import fr.moovie.tv.data.net.publicOnlyActif
 import okhttp3.OkHttpClient
 import java.util.concurrent.TimeUnit
 
@@ -21,10 +24,15 @@ import java.util.concurrent.TimeUnit
 object ClientExtraction {
     val http: OkHttpClient = OkHttpClient.Builder()
         // DoH : les domaines sources sont bloqués par DNS chez les FAI.
-        .dns(AppDns)
+        .dns(if (publicOnlyActif()) DnsPublic(AppDns) else AppDns)
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(15, TimeUnit.SECONDS)
         .followRedirects(true)
+        .apply {
+            // Sondes lancées par le MCP (-Dmoovie.publicOnly) : aucune adresse
+            // non publique, à aucun saut de redirection. Inerte dans l'application.
+            if (publicOnlyActif()) socketFactory(FabriqueSocketsPublics())
+        }
         .build()
 }
 

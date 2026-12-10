@@ -39,13 +39,13 @@ class DoodStreamExtractorTest {
 
     @Test
     fun `chaque miroir resout via le domaine reellement servi`() = runTest {
-        val hosts = listOf("playmogo.com", "doodstream.com", "doply.net", "dooodster.com", "d0000d.com", "ds2play.com")
+        val hosts = listOf("playmogo.com", "doodstream.com", "doply.net", "dooodster.com", "d0000d.com", "ds2play.com", "dsvplay.com")
         for (h in hosts) {
             val gw = Fake("playmogo.com", res("embed_playmogo.html"), res("pass_md5_playmogo.txt"))
             val s = DoodStreamExtractor(gw).extract(EmbedLink("https://$h/e/abc", "dood", "VF"))!!
             val base = res("pass_md5_playmogo.txt").trim()
             assertTrue(s.url.startsWith(base), "$h ${s.url}")
-            assertTrue("?token=d1znph31fx32or7wxajc36ox&expiry=" in s.url, s.url)
+            assertTrue("?token=faketokenfaketokenfaketo&expiry=" in s.url, s.url)
             assertEquals("https://playmogo.com/", s.headers["Referer"], h)
             assertEquals("VF", s.language)
             // pass_md5 demandé sur le domaine servi, Referer = page du lecteur.

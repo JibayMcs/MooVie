@@ -11,7 +11,7 @@ import fr.moovie.tv.shared.dispatcherEs
 import kotlinx.coroutines.withContext
 
 /**
- * Extracteur vidara.to (wiflix) - port de extractVidara (Movix).
+ * Extracteur vidara.to (wiflix)
  *
  * Aucune page à lire : `POST /api/stream` avec `{filecode, device}` rend le
  * master HLS dans `streaming_url`. Son jeton encode l'IP appelante, donc

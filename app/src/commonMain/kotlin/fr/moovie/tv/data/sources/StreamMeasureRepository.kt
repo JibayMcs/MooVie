@@ -8,7 +8,13 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import fr.moovie.tv.core.sources.usecase.isMeasureFresh
 import fr.moovie.tv.data.store.preferencesStore
 import fr.moovie.tv.shared.appVersionName
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -20,6 +26,34 @@ private const val STAMP_PREFIX = "measureat:"
 
 /** Voir [SourceCacheRepository] : même raison, même ordre de grandeur. */
 private const val MAX_ENTRIES = 400
+
+/**
+ * Fenêtre de regroupement des écritures.
+ *
+ * Les sondes d'une fiche aboutissent à quelques centaines de millisecondes
+ * d'écart. Écrire à chacune réécrivait le fichier entier (jusqu'à 400 entrées)
+ * une quinzaine de fois à l'ouverture d'une fiche ; attendre un peu laisse les
+ * suivantes rejoindre la même transaction.
+ */
+private const val FLUSH_WINDOW_MS = 750L
+
+/**
+ * Mesures apprises mais pas encore écrites.
+ *
+ * Partagé par toutes les instances du dépôt, comme le fichier qu'il précède :
+ * chaque fiche construit son propre [StreamMeasureRepository], et un tampon par
+ * instance laisserait un écran relire le disque sans voir ce qu'un autre vient
+ * d'y envoyer.
+ */
+private object PendingMeasures {
+    /** Protège [entries]. */
+    val lock = Mutex()
+
+    /** Sérialise les vidages, pour qu'une lecture ne tombe jamais entre deux. */
+    val flushLock = Mutex()
+
+    val entries = LinkedHashMap<String, StreamMeasure>()
+}
 
 /**
  * Ce qu'une sonde a appris d'un lien d'embed.
@@ -78,20 +112,35 @@ class StreamMeasureRepository {
      * dépenserait une part de ce qu'on vient d'économiser. L'appelant garde le
      * résultat pour la durée de son écran.
      */
-    suspend fun all(now: Long = maintenantMs()): Map<String, StreamMeasure> =
-        store.data.first().asMap()
-            .mapNotNull { (key, value) ->
+    suspend fun all(now: Long = maintenantMs()): Map<String, StreamMeasure> {
+        // Sous le verrou des vidages : une mesure sortie du tampon mais pas
+        // encore sur disque serait sinon invisible des deux côtés.
+        val (stored, pending) = PendingMeasures.flushLock.withLock {
+            store.data.first() to PendingMeasures.lock.withLock { PendingMeasures.entries.toMap() }
+        }
+        // Jusqu'à 400 JSON : hors du thread de l'appelant, qui est souvent Main.
+        return withContext(Dispatchers.Default) {
+            val decoded = stored.asMap().mapNotNull { (key, value) ->
                 if (!key.name.startsWith(ENTRY_PREFIX)) return@mapNotNull null
                 val entry = runCatching { json.decodeFromString<StreamMeasure>(value as String) }
                     .getOrNull() ?: return@mapNotNull null
-                if (!isMeasureFresh(entry.savedAt, entry.playable, entry.version, appVersionName, now)) {
-                    return@mapNotNull null
-                }
                 key.name.removePrefix(ENTRY_PREFIX) to entry
+            }.toMap()
+            (decoded + pending).filterValues { entry ->
+                isMeasureFresh(entry.savedAt, entry.playable, entry.version, appVersionName, now)
             }
-            .toMap()
+        }
+    }
 
-    /** Retient ce qu'une sonde vient d'apprendre. */
+    /**
+     * Retient ce qu'une sonde vient d'apprendre.
+     *
+     * L'écriture est **groupée** : la mesure rejoint un tampon, et un seul
+     * `edit` emporte tout ce qui s'y est accumulé pendant [FLUSH_WINDOW_MS].
+     * [all] voit le tampon, donc rien ne paraît perdu entre-temps. Si
+     * l'appelant est annulé pendant l'attente (fiche quittée), le tampon est
+     * écrit quand même : ce qu'on a mesuré ne se refait pas gratuitement.
+     */
     suspend fun put(
         url: String,
         heights: List<Int>,
@@ -99,12 +148,33 @@ class StreamMeasureRepository {
         now: Long = maintenantMs(),
     ) {
         if (url.isBlank()) return
-        store.edit { prefs ->
-            prefs[stringPreferencesKey(ENTRY_PREFIX + url)] = json.encodeToString(
-                StreamMeasure(heights, playable, now, appVersionName),
-            )
-            prefs[longPreferencesKey(STAMP_PREFIX + url)] = now
-            prune(prefs)
+        val measure = StreamMeasure(heights, playable, now, appVersionName)
+        PendingMeasures.lock.withLock { PendingMeasures.entries[url] = measure }
+        try {
+            delay(FLUSH_WINDOW_MS)
+        } finally {
+            withContext(NonCancellable) { flush() }
+        }
+    }
+
+    /**
+     * Écrit le tampon en une transaction. Le premier appelant dont la fenêtre
+     * expire emporte tout ; les suivants trouvent un tampon vide et n'écrivent
+     * rien.
+     */
+    private suspend fun flush() {
+        PendingMeasures.flushLock.withLock {
+            val batch = PendingMeasures.lock.withLock {
+                PendingMeasures.entries.toMap().also { PendingMeasures.entries.clear() }
+            }
+            if (batch.isEmpty()) return
+            store.edit { prefs ->
+                batch.forEach { (url, measure) ->
+                    prefs[stringPreferencesKey(ENTRY_PREFIX + url)] = json.encodeToString(measure)
+                    prefs[longPreferencesKey(STAMP_PREFIX + url)] = measure.savedAt
+                }
+                prune(prefs)
+            }
         }
     }
 
@@ -116,11 +186,14 @@ class StreamMeasureRepository {
      * ressert du vieux » — et n'en vider qu'un laisserait la moitié du symptôme.
      */
     suspend fun clear() {
-        store.edit { prefs ->
-            prefs.asMap().keys
-                .filter { it.name.startsWith(ENTRY_PREFIX) || it.name.startsWith(STAMP_PREFIX) }
-                .toList()
-                .forEach { prefs.remove(stringPreferencesKey(it.name)); prefs.remove(longPreferencesKey(it.name)) }
+        PendingMeasures.flushLock.withLock {
+            PendingMeasures.lock.withLock { PendingMeasures.entries.clear() }
+            store.edit { prefs ->
+                prefs.asMap().keys
+                    .filter { it.name.startsWith(ENTRY_PREFIX) || it.name.startsWith(STAMP_PREFIX) }
+                    .toList()
+                    .forEach { prefs.remove(stringPreferencesKey(it.name)); prefs.remove(longPreferencesKey(it.name)) }
+            }
         }
     }
 

@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Redirect</title>
+</head>
+<body>
+  <main>
+    <p id="msg" role="status" aria-live="polite">Loading…</p>
+  </main>
+  <script>
+    (async () => {
+      const msg = document.getElementById('msg');
+      const file1 = location.hash.replace(/^#/, '').trim();
+      if (!file1) {
+        msg.textContent = 'Missing file id in URL hash.';
+        return;
+      }
+
+      try {
+        // Same-origin via nginx → API sees real Host ($host). Also send
+        // X-Forwarded-Host + query host= as backup when proxies rewrite Host.
+        const qs = new URLSearchParams({ file1 });
+        const hostname = location.hostname;
+        if (hostname) qs.set('host', hostname);
+        const headers = {};
+        if (hostname) headers['X-Forwarded-Host'] = hostname;
+
+        const response = await fetch('/api/public/resolve?' + qs.toString(), { headers });
+        if (!response.ok) {
+          msg.textContent = 'Not found';
+          return;
+        }
+
+        const result = await response.json();
+        if (!result.url) {
+          msg.textContent = 'Not found';
+          return;
+        }
+
+        location.replace(result.url);
+      } catch {
+        msg.textContent = 'Error';
+      }
+    })();
+  </script>
+</body>
+</html>

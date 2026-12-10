@@ -8,10 +8,10 @@ import fr.moovie.tv.core.sources.port.getBody
 import fr.moovie.tv.core.sources.port.SourceExtractor
 import fr.moovie.tv.shared.dispatcherEs
 import kotlinx.coroutines.withContext
+import kotlin.coroutines.cancellation.CancellationException
 
 /**
- * Extracteur fsvid.lol — page d'embed → dé-obfuscation du packer → m3u8.
- * Port de fsvid_extract_handler (API/proxiesembed/server.py).
+ * Extracteur fsvid.lol : page d'embed, puis dé-obfuscation du packer, puis m3u8.
  */
 class FsvidExtractor(private val http: HttpGateway) : SourceExtractor {
 
@@ -23,30 +23,38 @@ class FsvidExtractor(private val http: HttpGateway) : SourceExtractor {
     override suspend fun extract(link: EmbedLink): PlayableStream? = withContext(dispatcherEs) {
         val origin = originOf(link.url, "https://fsvid.lol")
 
-        runCatching {
-            val html = http.getBody(
-                link.url,
-                mapOf(
-                    "User-Agent" to Ua.BROWSER,
-                    "Referer" to "$origin/",
-                    "Accept" to "text/html,*/*",
-                    "Accept-Language" to FsvidGate.STREAM_ACCEPT_LANGUAGE,
-                ),
-            ) ?: return@runCatching null
-            val m3u8 = PackedJs.findM3u8(html, link.url) ?: return@runCatching null
-            // Porte exigée par la page mais muette : null, pas un master sans clé (cf. FsvidGate).
-            val playable = FsvidGate.playableMaster(http, html, m3u8, preferVidzy = false) ?: return@runCatching null
-            PlayableStream(
-                url = playable,
-                format = StreamFormat.HLS,
-                headers = mapOf(
-                    "Referer" to "$origin/",
-                    "Origin" to origin,
-                    "User-Agent" to Ua.BROWSER,
-                    "Accept-Language" to FsvidGate.STREAM_ACCEPT_LANGUAGE,
-                ),
-                language = link.language,
-            )
-        }.getOrNull()
+        try {
+            lire(link, origin)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private suspend fun lire(link: EmbedLink, origin: String): PlayableStream? {
+        val html = http.getBody(
+            link.url,
+            mapOf(
+                "User-Agent" to Ua.BROWSER,
+                "Referer" to "$origin/",
+                "Accept" to "text/html,*/*",
+                "Accept-Language" to FsvidGate.STREAM_ACCEPT_LANGUAGE,
+            ),
+        ) ?: return null
+        val m3u8 = PackedJs.findM3u8(html, link.url) ?: return null
+        // Porte exigée par la page mais muette : null, pas un master sans clé (cf. FsvidGate).
+        val playable = FsvidGate.playableMaster(http, html, m3u8, preferVidzy = false) ?: return null
+        return PlayableStream(
+            url = playable,
+            format = StreamFormat.HLS,
+            headers = mapOf(
+                "Referer" to "$origin/",
+                "Origin" to origin,
+                "User-Agent" to Ua.BROWSER,
+                "Accept-Language" to FsvidGate.STREAM_ACCEPT_LANGUAGE,
+            ),
+            language = link.language,
+        )
     }
 }

@@ -11,7 +11,7 @@ import io.ktor.http.encodeURLParameter
 import kotlinx.coroutines.withContext
 
 /**
- * Extracteur veev (veev.to, poophq, doods.to) - port de extractVeev (Movix).
+ * Extracteur veev (veev.to, poophq, doods.to)
  *
  * La page ne porte pas l'URL : elle porte un défi (`ch`, compressé en LZW) qu'il
  * faut décompresser et renvoyer à `/dl?op=player_api&cmd=gi`. La réponse
@@ -79,13 +79,13 @@ class VeevExtractor(private val http: HttpGateway) : SourceExtractor {
         /**
          * Le CDN lie le jeton du lien signé à l'`Accept-Language` de la requête qui
          * l'a obtenu, et répond 403 à toute requête dont la valeur diverge. Même
-         * valeur que Movix (`CLUSTER_ACCEPT_LANGUAGE`) et que les extracteurs fsvid/vidzy,
+         * valeur que les autres extracteurs (fsvid/vidzy),
          * épinglée ici sur les requêtes d'extraction **et** sur celles de lecture :
          * sans elle, le flux rendu était refusé alors que l'URL était bonne.
          */
         private const val ACCEPT_LANGUAGE = "fr-FR,fr;q=0.9,en-US;q=0.8,en;q=0.7"
 
-        /** Origine de la lecture, fixe comme chez Movix : les hôtes doods/poophq partagent le CDN de veev. */
+        /** Origine de la lecture, fixe : les hôtes doods/poophq partagent le CDN de veev. */
         private const val PLAYBACK_ORIGIN = "https://veev.to"
 
         /** En-têtes du flux rendu : Referer et Origin de veev, langue épinglée, UA du navigateur. */

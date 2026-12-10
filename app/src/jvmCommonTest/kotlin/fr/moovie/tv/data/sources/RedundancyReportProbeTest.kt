@@ -42,6 +42,9 @@ class RedundancyReportProbeTest {
         Cible("animé", "L'Attaque des Titans S1E1", MediaRef.Episode(1429, "L'Attaque des Titans", "2013", 1, 1, "ja")),
         Cible("animé", "One Piece S1E40", MediaRef.Episode(37854, "One Piece", "1999", 1, 40, "ja")),
         Cible("série française", "Le Bureau des légendes S1E1", MediaRef.Episode(62688, "Le Bureau des légendes", "2015", 1, 1, "fr")),
+        // Un drama asiatique : le VOSTFR y repose sur des catalogues dédiés, que
+        // le reste du panier ne ferait jamais apparaître.
+        Cible("drama asiatique", "Goblin S1E1", MediaRef.Episode(67915, "Goblin", "2016", 1, 1, "ko")),
     )
 
     private val langues = listOf("VF", "VO", "VOSTFR")

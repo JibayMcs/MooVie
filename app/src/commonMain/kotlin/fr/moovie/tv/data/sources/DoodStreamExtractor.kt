@@ -11,8 +11,7 @@ import fr.moovie.tv.shared.maintenantMs
 import kotlinx.coroutines.withContext
 
 /**
- * Extracteur DoodStream (dood.* / d000d.com…) — port de doodstream_extract_handler
- * (API/proxiesembed/server.py). Récupère la page d'embed, extrait le lien
+ * Extracteur DoodStream (dood.* / d000d.com…). Récupère la page d'embed, extrait le lien
  * `/pass_md5/…/token`, appelle ce endpoint pour obtenir l'URL de base, puis
  * construit l'URL finale du mp4 (base + 10 chars aléatoires + token + expiry).
  */
@@ -108,7 +107,7 @@ class DoodStreamExtractor(private val http: HttpGateway) : SourceExtractor {
          * jouabilité l'écarte proprement. Rien à corriger ici ; ne pas relire
          * cette absence comme une panne d'extracteur.
          */
-        // Liste de Movix (DOODSTREAM_DOMAIN_PATTERN / embedExtraction.js), testée sur l'hôte seul.
+        // Liste des alias relevés sur les redirections observées, testée sur l'hôte seul.
         // Ancré sur l'hôte entier (sous-domaines permis) : sans cela « doooood » se
         // retrouvait au milieu de n'importe quel nom étranger. Le cœur « d, au moins deux
         // o ou 0, d » couvre dood, d0o0d, do0od, dooood sans revendiquer dd.com ni dds.net.

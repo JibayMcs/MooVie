@@ -2,8 +2,17 @@ package fr.moovie.tv.data.sources
 
 import fr.moovie.tv.core.sources.usecase.MEASURE_DEAD_TTL_MS
 import fr.moovie.tv.core.sources.usecase.MEASURE_OK_TTL_MS
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import fr.moovie.tv.data.store.InMemoryPreferences
+import fr.moovie.tv.data.store.overrideStores
 import fr.moovie.tv.data.store.useFileStores
 import fr.moovie.tv.data.store.useInMemoryStores
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runTest
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
@@ -135,5 +144,69 @@ class StreamMeasureRepositoryTest {
             "https://h.tld/e/0" !in restantes,
             "la plus ancienne devait partir la premiere",
         )
+    }
+
+    /**
+     * **Le gain de l'écriture groupée.** Les sondes d'une fiche aboutissent
+     * presque ensemble ; chacune réécrivait le fichier entier. Elles doivent
+     * maintenant partir en une seule transaction.
+     */
+    @Test
+    fun `des sondes rapprochees ne font qu une ecriture`() = runTest {
+        val compteur = CountingPreferences()
+        overrideStores { compteur }
+        val repo = StreamMeasureRepository()
+
+        (0 until 15).map { i ->
+            async { repo.put("https://h.tld/e/$i", listOf(1080), playable = true, now = now) }
+        }.awaitAll()
+
+        assertEquals(1, compteur.writes, "une ecriture attendue pour quinze sondes")
+        assertEquals(15, repo.all(now).size)
+    }
+
+    /** Pendant la fenêtre de regroupement, la mesure est déjà visible. */
+    @Test
+    fun `une mesure en attente d ecriture se relit deja`() = runTest {
+        val compteur = CountingPreferences()
+        overrideStores { compteur }
+        val repo = StreamMeasureRepository()
+
+        val job = launch { repo.put("https://h.tld/e/1", listOf(720), playable = true, now = now) }
+        advanceTimeBy(1)
+
+        assertEquals(0, compteur.writes)
+        assertEquals(listOf(720), repo.all(now)["https://h.tld/e/1"]?.heights)
+        job.join()
+        assertEquals(1, compteur.writes)
+    }
+
+    /** Une fiche quittée pendant la fenêtre ne perd pas ce qu'elle a mesuré. */
+    @Test
+    fun `une sonde annulee ecrit quand meme sa mesure`() = runTest {
+        val compteur = CountingPreferences()
+        overrideStores { compteur }
+        val repo = StreamMeasureRepository()
+
+        val job = launch { repo.put("https://h.tld/e/1", listOf(480), playable = true, now = now) }
+        advanceTimeBy(1)
+        job.cancel()
+        job.join()
+
+        assertEquals(1, compteur.writes)
+        assertEquals(listOf(480), repo.all(now)["https://h.tld/e/1"]?.heights)
+    }
+
+    private class CountingPreferences : DataStore<Preferences> {
+        private val inner = InMemoryPreferences()
+        var writes = 0
+            private set
+
+        override val data: Flow<Preferences> get() = inner.data
+
+        override suspend fun updateData(transform: suspend (t: Preferences) -> Preferences): Preferences {
+            writes++
+            return inner.updateData(transform)
+        }
     }
 }

@@ -41,4 +41,29 @@ class HosterVerdictTest {
     fun `un flux jouable donne le vert`() {
         assertEquals("✅", HosterHealthProbeTest.verdictHebergeur(resolus = 3, jouables = 1, injoignables = 2))
     }
+
+    @Test
+    fun `toutes les pages en 5xx - panne chez l hebergeur, pas un extracteur casse`() {
+        val verdict = HosterHealthProbeTest.verdictHebergeur(
+            resolus = 0, jouables = 0, injoignables = 0, pagesEnPanne = 3, testes = 3,
+        )
+        assertTrue(verdict.contains("EN PANNE CHEZ L'HEBERGEUR"), verdict)
+    }
+
+    @Test
+    fun `une seule page en 5xx sur trois - l extracteur reste suspect`() {
+        val verdict = HosterHealthProbeTest.verdictHebergeur(
+            resolus = 0, jouables = 0, injoignables = 0, pagesEnPanne = 1, testes = 3,
+        )
+        assertTrue(verdict.contains("AUCUN RESOLU"), verdict)
+    }
+
+    @Test
+    fun `seuls les 5xx sont une panne serveur, 522 de Cloudflare compris`() {
+        assertTrue(HosterHealthProbeTest.estPanneServeur(522))
+        assertTrue(HosterHealthProbeTest.estPanneServeur(500))
+        assertTrue(!HosterHealthProbeTest.estPanneServeur(403))
+        assertTrue(!HosterHealthProbeTest.estPanneServeur(404))
+        assertTrue(!HosterHealthProbeTest.estPanneServeur(200))
+    }
 }

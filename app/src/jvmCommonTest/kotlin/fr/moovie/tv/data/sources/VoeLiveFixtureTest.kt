@@ -18,8 +18,8 @@ import kotlin.test.assertTrue
  * Diagnostic : les liens « qui échouent » (`voe.sx/e/afewkkhmqf3b`, les 20 liens
  * `caseyseemavoid.com` de wiflix) répondent 404 avec une page de ~119 Ko, identique
  * pour un identifiant inventé : vidéos supprimées, pas un défi. Un lien vivant du même
- * alias (`vacygkovll5w`) se décode avec la table du bundle, sans AES (Movix n'en
- * emploie pas pour VOE).
+ * alias (`vacygkovll5w`) se décode avec la table du bundle, sans AES (aucun
+ * n'est employé pour VOE).
  */
 class VoeLiveFixtureTest {
 

@@ -10,10 +10,10 @@ import fr.moovie.tv.shared.dispatcherEs
 import kotlinx.coroutines.withContext
 
 /**
- * Extracteur sibnet.ru — port de sibnet_extract_handler (proxiesembed).
+ * Extracteur sibnet.ru.
  * Récupère la page embed, extrait le chemin `.mp4` via `player.src([{src:…}])`,
  * préfixe `https://video.sibnet.ru`. NB : Sibnet géo-bloque parfois hors RU ;
- * le backend passe par un SOCKS5 — en natif on tente en direct.
+ * un serveur pourrait passer par un SOCKS5, l'application tente en direct.
  */
 class SibnetExtractor(private val http: HttpGateway) : SourceExtractor {
 

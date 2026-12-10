@@ -25,7 +25,7 @@ class HosterSupportTest {
     /**
      * **Le test qui compte.** Les catalogues n'ont aucune convention de casse et
      * le même hébergeur s'y écrit de trois façons. Une comparaison sensible à la
-     * casse laisserait passer `Netu` en écartant `netu` — donc un filtre qui
+     * casse laisserait passer `Netu` en écartant `netu` - donc un filtre qui
      * marche sur un catalogue et pas sur le voisin, ce qui est pire que pas de
      * filtre du tout : l'incohérence ne se diagnostique pas à l'écran.
      */
@@ -44,7 +44,7 @@ class HosterSupportTest {
 
     /**
      * Un lien sans hébergeur nommé n'affirme rien. Le reniflage par structure de
-     * page reste sa chance — et c'est par là que passent des hôtes vivants qui
+     * page reste sa chance - et c'est par là que passent des hôtes vivants qui
      * n'ont pourtant aucun extracteur dédié (`hanerix`, `minochinos`, mesurés
      * jouables). L'écarter reviendrait à couper cette voie.
      */
@@ -61,7 +61,7 @@ class HosterSupportTest {
             EmbedLink(url = "https://a.test/1", hoster = "swiftflow"),
             EmbedLink(url = "https://b.test/2", hoster = "netu"),
             EmbedLink(url = "https://c.test/3", hoster = "uqload"),
-            EmbedLink(url = "https://d.test/4", hoster = "vidzy"),
+            EmbedLink(url = "https://d.test/4", hoster = "waaw"),
         )
 
         val gardes = keepSupportedHosters(liens)
@@ -70,14 +70,15 @@ class HosterSupportTest {
     }
 
     /**
-     * Vidzy résout correctement — son URL signée est reconstruite, leurre
-     * écarté — et le CDN répond 403 à tout. Il est donc dans la liste pour une
-     * raison différente des autres, et c'est celle qui a le plus de chances de
-     * changer : si l'hôte cesse de filtrer, il faudra l'en retirer.
+     * Vidzy y a figuré pour un 403 du CDN, levé depuis : la sonde du 09/12/2026
+     * le mesure jouable (3/3). Un hébergeur réparé doit quitter la liste, sinon
+     * son extracteur ne sert jamais. La cohérence avec les extracteurs actifs est
+     * verrouillée côté JVM (`data.sources.HosterSupportTest`).
      */
     @Test
-    fun `un hote qui resout mais refuse est ecarte comme les autres`() {
-        assertFalse(isHosterSupported("vidzy"))
+    fun `un hebergeur repare est de nouveau propose`() {
+        assertTrue(isHosterSupported("vidzy"))
+        assertTrue(isHosterSupported("jefferycontrolmodel"))
         assertFalse(isHosterSupported("waaw"))
     }
 }

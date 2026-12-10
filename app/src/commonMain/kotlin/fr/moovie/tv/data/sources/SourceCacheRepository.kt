@@ -2,10 +2,13 @@ package fr.moovie.tv.data.sources
 
 import fr.moovie.tv.shared.maintenantMs
 import fr.moovie.tv.core.sources.model.EmbedLink
+import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import fr.moovie.tv.core.sources.usecase.isCacheComplete
+import fr.moovie.tv.core.sources.usecase.isProviderFailing
 import fr.moovie.tv.data.store.preferencesStore
 import kotlinx.coroutines.flow.first
 import kotlinx.serialization.Serializable
@@ -23,6 +26,27 @@ private const val ENTRY_PREFIX = "sources:"
  * compte pour 0, donc part la première - elle périme en six heures de toute façon.
  */
 private const val STAMP_PREFIX = "sourcesat:"
+
+/**
+ * Pannes des catalogues, par nom : nombre d'échecs d'affilée
+ * (`provfailn:<nom>`) et date du dernier (`provfailat:<nom>`). Globales et non
+ * par fiche : un domaine coupé l'est pour tous les titres. Voir
+ * [isProviderFailing].
+ */
+private const val FAIL_COUNT_PREFIX = "provfailn:"
+private const val FAIL_AT_PREFIX = "provfailat:"
+
+/**
+ * Catalogues tenus pour en panne dans ce jeu de préférences, à l'instant [now].
+ * Pure, pour être vérifiée sans magasin.
+ */
+internal fun failingProviders(
+    counts: Map<String, Int>,
+    lastFailures: Map<String, Long>,
+    now: Long,
+): Set<String> = counts.filter { (name, n) ->
+    isProviderFailing(n, lastFailures[name] ?: 0L, now)
+}.keys
 
 /**
  * Noms d'entrées à retirer pour revenir à [max] : les plus anciennes d'abord.
@@ -120,14 +144,52 @@ class SourceCacheRepository {
      */
     suspend fun get(key: String, expectedProviders: Set<String> = emptySet()): List<EmbedLink>? {
         if (key.isBlank()) return null
-        val raw = store.data.first()[stringPreferencesKey(ENTRY_PREFIX + key)] ?: return null
+        val prefs = store.data.first()
+        val raw = prefs[stringPreferencesKey(ENTRY_PREFIX + key)] ?: return null
         val entry = runCatching { json.decodeFromString<CachedSources>(raw) }.getOrNull() ?: return null
         if (maintenantMs() - entry.savedAt > TTL_MS) return null
         // Écrite par un autre build : le code qui a produit ces liens n'est
         // plus celui qui tourne.
         if (!writtenByRunningVersion(entry.buildId)) return null
-        if (!isCacheComplete(entry.providers, expectedProviders)) return null
+        // Un catalogue en panne répétée est dispensé : sans ça, un seul domaine
+        // mort rendait toutes les entrées incomplètes, sur toutes les fiches.
+        val failing = if (expectedProviders.isEmpty()) emptySet() else failingIn(prefs)
+        if (!isCacheComplete(entry.providers, expectedProviders, failing)) return null
         return entry.links.ifEmpty { null }
+    }
+
+    /** Catalogues actuellement en panne répétée, lus dans [prefs]. */
+    private fun failingIn(prefs: Preferences): Set<String> {
+        val map = prefs.asMap()
+        val counts = map.entries
+            .filter { it.key.name.startsWith(FAIL_COUNT_PREFIX) }
+            .associate { it.key.name.removePrefix(FAIL_COUNT_PREFIX) to ((it.value as? Int) ?: 0) }
+        if (counts.isEmpty()) return emptySet()
+        val stamps = counts.keys.associateWith { name ->
+            (map[longPreferencesKey(FAIL_AT_PREFIX + name)] as? Long) ?: 0L
+        }
+        return failingProviders(counts, stamps, maintenantMs())
+    }
+
+    /**
+     * Retient ce que les catalogues viennent de faire : [answered] ont répondu
+     * (même sans rien trouver), [failed] sont tombés en délai dépassé ou en
+     * exception. Une réponse remet le compteur à zéro ; un échec l'incrémente.
+     */
+    suspend fun recordProviderOutcomes(answered: Set<String>, failed: Set<String>) {
+        if (answered.isEmpty() && failed.isEmpty()) return
+        val now = maintenantMs()
+        store.edit { prefs ->
+            answered.forEach { name ->
+                prefs.remove(intPreferencesKey(FAIL_COUNT_PREFIX + name))
+                prefs.remove(longPreferencesKey(FAIL_AT_PREFIX + name))
+            }
+            (failed - answered).forEach { name ->
+                val key = intPreferencesKey(FAIL_COUNT_PREFIX + name)
+                prefs[key] = (prefs[key] ?: 0) + 1
+                prefs[longPreferencesKey(FAIL_AT_PREFIX + name)] = now
+            }
+        }
     }
 
     /**
@@ -160,13 +222,24 @@ class SourceCacheRepository {
         }
     }
 
-    /** Vide tout le cache des sources. */
+    /**
+     * Vide tout le cache des sources, pannes de catalogues comprises : le
+     * bouton « Vider » est le recours quand quelque chose a bougé, il doit
+     * repartir d'une page blanche.
+     */
     suspend fun clear() {
         store.edit { prefs ->
             prefs.asMap().keys
-                .filter { it.name.startsWith(ENTRY_PREFIX) || it.name.startsWith(STAMP_PREFIX) }
+                .filter {
+                    it.name.startsWith(ENTRY_PREFIX) || it.name.startsWith(STAMP_PREFIX) ||
+                        it.name.startsWith(FAIL_COUNT_PREFIX) || it.name.startsWith(FAIL_AT_PREFIX)
+                }
                 .toList()
-                .forEach { prefs.remove(stringPreferencesKey(it.name)); prefs.remove(longPreferencesKey(it.name)) }
+                .forEach {
+                    prefs.remove(stringPreferencesKey(it.name))
+                    prefs.remove(longPreferencesKey(it.name))
+                    prefs.remove(intPreferencesKey(it.name))
+                }
         }
     }
 

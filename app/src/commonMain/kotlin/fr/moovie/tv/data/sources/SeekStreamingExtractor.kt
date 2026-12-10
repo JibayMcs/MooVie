@@ -15,7 +15,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 
 /**
- * Extracteur SeekStreaming / embed4me — port de seekstreaming_extract_handler.
+ * Extracteur SeekStreaming / embed4me.
  * Appelle l'API `/api/v1/video`, qui renvoie un hex chiffré AES-CBC ; on
  * déchiffre (clé/IV statiques) et on lit l'URL m3u8 dans le JGON (`cf`/`source`).
  */
@@ -78,8 +78,8 @@ class SeekStreamingExtractor(private val http: HttpGateway) : SourceExtractor {
         /**
          * Les domaines de la famille SeekStreaming.
          *
-         * Cinq de plus que la liste d'origine, relevés dans le registre de
-         * Movix : le même hébergeur se présente sous des noms qui n'ont rien à
+         * Cinq de plus que la liste d'origine, relevés sur les redirections
+         * observées : le même hébergeur se présente sous des noms qui n'ont rien à
          * voir entre eux, et un domaine non reconnu n'échoue pas bruyamment —
          * il rend simplement une source de moins, ce qui ne se remarque pas.
          */

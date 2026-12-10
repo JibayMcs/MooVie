@@ -20,8 +20,8 @@ internal fun normalizedLinkUrl(url: String): String {
 /**
  * Retire les liens qui désignent la même URL (normalisée) en gardant le
  * premier : la liste doit arriver triée par priorité de catalogue, le plus
- * prioritaire gagne. Le catalogue « Multi » de Movix repropose en effet des
- * liens déjà rendus par les catalogues natifs.
+ * prioritaire gagne. Plusieurs catalogues agrègent en effet les mêmes
+ * hébergeurs et reproposent des liens déjà rendus par un autre.
  */
 fun List<EmbedLink>.dedupeByUrl(): List<EmbedLink> = distinctBy { normalizedLinkUrl(it.url) }
 

@@ -18,9 +18,11 @@ import kotlin.test.Test
  * lequel n'a pas d'extracteur, lequel en a un qui échoue. Deux sources d'URL :
  *
  * - `-Dmoovie.stream=/chemin/urls.txt` (une URL par ligne) : lecture à l'œil ;
- * - sinon, avec `-Dmoovie.report=<dossier>` : les liens que **l'API Movix** rend
- *   pour un panier de titres, ce qui montre les hébergeurs qui nous manquent.
- *   Écrit alors `hostercoverage.json`, lu par le tableau de bord.
+ * - sinon, avec `-Dmoovie.report=<dossier>` : les liens que **les catalogues de
+ *   l'app** ([ProviderRegistry]) rendent pour un panier de titres, ce qui montre
+ *   les hébergeurs servis qu'on ne sait pas lire. Écrit alors
+ *   `hostercoverage.json`, lu par le tableau de bord. Pour sonder d'autres
+ *   liens (une liste relevée ailleurs), passer le fichier par `moovie.stream`.
  *
  * Verdict par lien : `claimed` (domaine revendiqué, flux obtenu), `sniffed`
  * (aucun domaine revendiqué mais le reniflage générique réussit), `none`
@@ -53,6 +55,18 @@ class HosterUrlsProbeTest {
         }
     }
 
+    /**
+     * Ce que le lecteur obtiendrait pour ce lien : le flux résolu et son verdict
+     * de lisibilité ([verifierFlux], mêmes en-têtes que le lecteur). Un lien
+     * « revendiqué » sans flux jouable est un leurre ou un flux mort, pas un succès.
+     */
+    private suspend fun lisibilite(url: String): String {
+        val flux = withTimeoutOrNull(30_000) { runCatching { ExtractorRegistry.resolve(EmbedLink(url, hote(url))) } }
+            ?.getOrNull() ?: return "aucun flux"
+        val verdict = verifierFlux(flux)
+        return "${hote(flux.url)} [${flux.format}] -> $verdict"
+    }
+
     @Test
     fun probeUrls() = runBlocking {
         if (System.getProperty("moovie.probe") == null) return@runBlocking
@@ -68,17 +82,23 @@ class HosterUrlsProbeTest {
                     else -> "⛔ échec"
                 }
                 println("%-26s %-22s %s".format(hote(url), v, url.take(80)))
+                println("%-26s   lisibilité : %s".format("", lisibilite(url)))
             }
         } else if (ProbeReport.demande) {
-            couvertureMovix()
+            couvertureCatalogues()
         }
     }
 
-    /** Les liens de l'API Movix pour le panier, un verdict par lien, agrégé par hébergeur. */
-    private suspend fun couvertureMovix() {
-        val movix = MovixProvider(ExtractorRegistry.gateway)
+    /** Les liens des catalogues de l'app pour le panier, un verdict par lien, agrégé par hébergeur. */
+    private suspend fun couvertureCatalogues() {
         val urls = coroutineScope {
-            panier.map { m -> async { runCatching { movix.sourcesFor(m) }.getOrDefault(emptyList()) } }.awaitAll()
+            panier.flatMap { m ->
+                ProviderRegistry.all.map { p ->
+                    async {
+                        withTimeoutOrNull(60_000) { runCatching { p.sourcesFor(m) }.getOrNull() }.orEmpty()
+                    }
+                }
+            }.awaitAll()
         }.flatten().map { it.url }.distinct()
 
         val slots = Semaphore(6)
@@ -86,7 +106,7 @@ class HosterUrlsProbeTest {
             urls.map { u -> async { u to slots.withPermit { verdict(u) } } }.awaitAll()
         }
         val parHote = verdicts.groupBy { hote(it.first) }.toSortedMap()
-        println("\n════════ COUVERTURE DES HÉBERGEURS MOVIX (${urls.size} liens) ════════")
+        println("\n════════ COUVERTURE DES HÉBERGEURS DES CATALOGUES (${urls.size} liens) ════════")
         parHote.forEach { (h, v) ->
             val c = v.groupingBy { it.second }.eachCount()
             println("%-26s revendiqué=%d reniflé=%d aucun=%d échec=%d".format(

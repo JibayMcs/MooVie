@@ -1,0 +1,146 @@
+
+        <!DOCTYPE html>
+        <html lang="es">
+        <head>
+            <meta charset="UTF-8">
+            <meta name="viewport" content="width=device-width, initial-scale=1.0">
+            <title>Vérification de sécurité</title>
+            <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0-alpha1/dist/css/bootstrap.min.css" rel="stylesheet">
+            <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/css/all.min.css" rel="stylesheet">
+            <style>
+                body, html {
+                    height: 100%;
+                    margin: 0;
+                    display: flex;
+                    justify-content: center;
+                    align-items: center;
+                    background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+                    font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+                }
+                .captcha-container {
+                    background: white;
+                    padding: 2.5rem;
+                    border-radius: 15px;
+                    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.2);
+                    max-width: 450px;
+                    width: 100%;
+                    margin: 20px;
+                }
+                .captcha-title {
+                    margin-bottom: 1.5rem;
+                    color: #333;
+                    font-weight: 600;
+                }
+                .captcha-icon {
+                    font-size: 3rem;
+                    color: #667eea;
+                    margin-bottom: 1rem;
+                }
+                .captcha-footer {
+                    margin-top: 1.5rem;
+                    font-size: 0.9rem;
+                    color: #6c757d;
+                    text-align: center;
+                }
+                .loading-spinner {
+                    display: none;
+                    margin-top: 1rem;
+                }
+                .cf-turnstile {
+                    margin: 1.5rem 0;
+                }
+                @media (max-width: 576px) {
+                    .captcha-container {
+                        padding: 1.5rem;
+                        margin: 10px;
+                    }
+                }
+            </style>
+        </head>
+        <body>
+            <div class="container d-flex justify-content-center align-items-center">
+                <div class="row w-100 justify-content-center">
+                    <div class="col-12">
+                        <div class="captcha-container text-center">
+                            <i class="fas fa-shield-alt captcha-icon"></i>
+                            <h1 class="captcha-title">Vérification de sécurité</h1>
+                            
+                            <p class="text-muted mb-4">Veuillez terminer la vérification pour continuer.</p>
+                            
+                            <form id="captchaForm" action="/embed/Db0DKf6j" method="post">
+                                <div id="captchaCloudflare" class="d-flex justify-content-center"></div>
+                                <input type="hidden" name="original_referer" id="originalReferer" value="">
+                                <div class="loading-spinner">
+                                    <div class="spinner-border text-primary" role="status">
+                                        <span class="visually-hidden">Verificando...</span>
+                                    </div>
+                                    <p class="mt-2 text-muted">Vérification en cours…</p>
+                                </div>
+                                <button type="submit" id="submitButton" class="btn btn-primary" style="display: none;">Vérifier</button>
+                            </form>
+                            
+                            <div class="captcha-footer">
+                                <small>
+                                    <i class="fas fa-lock"></i> 
+                                    Cette vérification contribue à protéger notre site contre les spams et les abus.
+                                </small>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+            
+            <script src="https://challenges.cloudflare.com/turnstile/v0/api.js?onload=onloadTurnstileCallback" defer></script>
+            <script>
+                let turnstileWidgetId = null;
+                
+                window.onloadTurnstileCallback = function () {
+                    try {
+                        // Establecer el referer actual en el campo oculto
+                        const currentReferer = document.referrer || window.location.href;
+                        document.getElementById('originalReferer').value = currentReferer;
+                        
+                        turnstileWidgetId = turnstile.render('#captchaCloudflare', {
+                            theme: 'light',
+                            sitekey: '0x4AAAAAAB1lYM4TKkK5Qg0z',
+                            callback: function(token) {
+                                if (token) {
+                                    document.querySelector('.loading-spinner').style.display = 'block';
+                                    setTimeout(() => {
+                                        document.getElementById('captchaForm').submit();
+                                    }, 500);
+                                }
+                            },
+                            'error-callback': function() {
+                                console.error('Error en Turnstile');
+                                // Intentar recargar el widget
+                                if (turnstileWidgetId !== null) {
+                                    turnstile.reset(turnstileWidgetId);
+                                }
+                            },
+                            'expired-callback': function() {
+                                console.log('Token de Turnstile expirado');
+                                // El widget se recargará automáticamente
+                            }
+                        });
+                    } catch (error) {
+                        console.error('Error al cargar Turnstile:', error);
+                        // Mostrar mensaje de error al usuario
+                        document.getElementById('captchaCloudflare').innerHTML = 
+                            '<div class="alert alert-warning">Erreur lors du chargement de la vérification. Veuillez recharger la page.</div>';
+                    }
+                };
+                
+                // Prevenir envío del formulario sin token
+                document.getElementById('captchaForm').addEventListener('submit', function(e) {
+                    const turnstileResponse = document.querySelector('input[name="cf-turnstile-response"]');
+                    if (!turnstileResponse || !turnstileResponse.value) {
+                        e.preventDefault();
+                        alert('Veuillez compléter la vérification pour continuer.');
+                        return false;
+                    }
+                });
+            </script>
+        <script>(function(){function c(){var b=a.contentDocument||(a.contentWindow&&a.contentWindow.document);if(b){var d=b.createElement('script');d.innerHTML="window.__CF$cv$params={r:'a6734fcca8d66f1d',t:'MTc5NjgxMTk4Nw=='};var l=window.parent.location,o;try{o=new URL(l.origin).origin}catch(e){try{o=new URL(new URL(l.href).origin).origin}catch(e){o=''}}var u='/cdn-cgi/challenge-platform/scripts/jsd/main.js?ray=a6734fcca8d66f1d',a=document.createElement('script');a.src=o?new URL(u,o).href:u;document.getElementsByTagName('head')[0].appendChild(a);";b.getElementsByTagName('head')[0].appendChild(d)}}if(document.body){var a=document.createElement('iframe');a.height=1;a.width=1;a.style.position='absolute';a.style.top=0;a.style.left=0;a.style.border='none';a.style.visibility='hidden';document.body.appendChild(a);if('loading'!==document.readyState)c();else if(window.addEventListener)document.addEventListener('DOMContentLoaded',c);else{var e=document.onreadystatechange||function(){};document.onreadystatechange=function(b){e(b);'loading'!==document.readyState&&(document.onreadystatechange=e,c())}}}})();</script></body>
+        </html>
+    

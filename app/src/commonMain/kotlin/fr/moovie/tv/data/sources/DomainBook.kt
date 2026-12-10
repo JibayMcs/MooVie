@@ -7,7 +7,11 @@ import fr.moovie.tv.core.sources.port.HttpGateway
 import fr.moovie.tv.core.sources.port.getBody
 import fr.moovie.tv.data.store.preferencesStore
 import fr.moovie.tv.shared.maintenantMs
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonArray
@@ -94,6 +98,13 @@ object DomainBook {
 
     @Volatile private var memoire: Map<String, List<String>> = emptyMap()
     @Volatile private var luAt = 0L
+    @Volatile private var disqueLu = false
+
+    /** La lecture en cours, partagée par tous ceux qui arrivent pendant qu'elle dure. */
+    @Volatile private var enVol: CompletableDeferred<Unit>? = null
+
+    /** Ne protège que la création de [enVol], jamais le réseau. */
+    private val verrou = Mutex()
 
     /**
      * Les domaines connus pour cette source, **les plus frais d'abord**, suivis
@@ -123,33 +134,87 @@ object DomainBook {
     suspend fun base(http: HttpGateway, provider: String, defaut: String): String =
         bases(http, provider, listOf(defaut)).first()
 
+    /**
+     * Relit l'annuaire si son délai est échu, **une seule fois pour tous**.
+     *
+     * Le délai repose sur [luAt] seul, qu'on ait une copie ou non. Il exigeait
+     * auparavant une mémoire non vide : sur un appareil sans copie enregistrée
+     * et sans accès à GitHub, l'échec posait bien `luAt`, mais la mémoire
+     * restait vide et le court-circuit ne servait jamais. Chaque catalogue de
+     * chaque fiche relisait alors DataStore et attendait ses trois secondes.
+     * Un échec compte donc comme une lecture : on attend le délai, comme après
+     * un succès.
+     *
+     * Au démarrage, une dizaine de catalogues arrivent ici en même temps. Une
+     * seule requête part : le premier arrivé la mène, les autres attendent son
+     * issue. Le verrou ne sert qu'à décider qui la mène, et n'est **jamais**
+     * tenu pendant le réseau, sans quoi il sérialiserait les appelants derrière
+     * un GitHub lent au lieu de les faire attendre ensemble.
+     */
     private suspend fun rafraichis(http: HttpGateway) {
-        val maintenant = maintenantMs()
-        if (maintenant - luAt < TTL_MS && memoire.isNotEmpty()) return
+        if (frais()) return
+        val (enCours, meneur) = verrou.withLock {
+            if (frais()) return
+            enVol?.let { it to false } ?: (CompletableDeferred<Unit>().also { enVol = it } to true)
+        }
+        if (!meneur) {
+            enCours.await()
+            return
+        }
+        try {
+            charge(http)
+        } finally {
+            // `luAt` est posé avant d'ouvrir la place : un appelant qui la
+            // trouverait libre voit donc d'abord un annuaire frais.
+            enVol = null
+            enCours.complete(Unit)
+        }
+    }
 
-        // La copie persistée d'abord : elle est immédiate, et c'est elle qui
-        // sert quand GitHub ne répond pas — sans quoi un appareil hors ligne
-        // perdrait à chaque démarrage ce qu'on lui a appris hier.
-        if (memoire.isEmpty()) {
-            val prefs = runCatching { store.data.first() }.getOrNull()
+    private fun frais(): Boolean = maintenantMs() - luAt < TTL_MS
+
+    private suspend fun charge(http: HttpGateway) {
+        val maintenant = maintenantMs()
+
+        // La copie persistée d'abord, une fois par lancement : elle est
+        // immédiate, et c'est elle qui sert quand GitHub ne répond pas, sans
+        // quoi un appareil hors ligne perdrait à chaque démarrage ce qu'on lui
+        // a appris hier.
+        //
+        // `disqueLu` n'est posé qu'**après** une lecture réussie : posé avant,
+        // une annulation pendant la lecture (l'écran qui la demandait se ferme)
+        // condamnait la copie enregistrée jusqu'au prochain lancement, et un
+        // appareil hors ligne retombait sur les domaines compilés. L'annulation
+        // remonte, elle n'est pas une lecture ratée ; une vraie erreur de
+        // lecture sera retentée au prochain délai.
+        if (!disqueLu) {
+            val prefs = try {
+                store.data.first()
+            } catch (annulation: CancellationException) {
+                throw annulation
+            } catch (_: Exception) {
+                null
+            }
+            if (prefs != null) disqueLu = true
             prefs?.get(CLE_JSON)?.let { brut -> decode(brut)?.let { memoire = it } }
-            luAt = prefs?.get(CLE_AT) ?: 0L
-            if (maintenant - luAt < TTL_MS && memoire.isNotEmpty()) return
+            val enregistre = prefs?.get(CLE_AT) ?: 0L
+            if (memoire.isNotEmpty() && maintenant - enregistre < TTL_MS) {
+                luAt = enregistre
+                return
+            }
         }
 
         val corps = withTimeoutOrNull(DELAI_MS) {
             http.getBody(URL, mapOf("Accept" to "application/json", "User-Agent" to Ua.BROWSER))
         }
         val lu = corps?.let { decode(it) }
-        if (lu == null) {
-            // Échec : on garde ce qu'on a et on ne retente pas avant le TTL. Une
-            // panne de GitHub ne doit pas coûter une requête par fiche ouverte.
-            luAt = maintenant
-            return
-        }
+        // Succès ou échec, la lecture est datée : une panne de GitHub ne doit
+        // pas coûter une requête par fiche ouverte. En cas d'échec on garde ce
+        // qu'on a, la copie enregistrée ou les domaines compilés.
+        luAt = maintenant
+        if (lu == null) return
 
         memoire = lu
-        luAt = maintenant
         runCatching {
             store.edit {
                 it[CLE_JSON] = corps
@@ -183,5 +248,7 @@ object DomainBook {
     internal fun oublie() {
         memoire = emptyMap()
         luAt = 0L
+        disqueLu = false
+        enVol = null
     }
 }

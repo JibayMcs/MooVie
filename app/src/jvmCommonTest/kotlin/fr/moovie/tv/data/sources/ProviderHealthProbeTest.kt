@@ -1,6 +1,10 @@
 package fr.moovie.tv.data.sources
 
 import fr.moovie.tv.core.sources.model.MediaRef
+import fr.moovie.tv.core.sources.port.SourceProvider
+import fr.moovie.tv.data.settings.SettingsRepository
+import fr.moovie.tv.data.tmdb.TmdbRepository
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.runBlocking
@@ -36,6 +40,16 @@ import kotlin.test.Test
  * Le nombre de liens rendus, **par langue**, sans aucun filtre. Un catalogue est
  * vivant s'il rend quoi que ce soit ; ce qu'il rend et dans quelle langue est
  * une seconde question, que la répartition permet de poser.
+ *
+ * ## frvideosrc et la clé TMDB
+ *
+ * frvideosrc s'interroge par id IMDb, obtenu de TMDB avec la clé **enregistrée
+ * dans les réglages de l'application**. Une machine de surveillance qui n'a
+ * jamais lancé l'application (le Raspberry Pi du tableau de bord) n'en a pas :
+ * le catalogue s'y tait avant toute requête, et passait pour mort. La sonde lit
+ * donc d'abord `MOOVIE_TMDB_KEY` (environnement, à préférer : une propriété
+ * `-D` est visible dans la liste des processus) ou `-Dmoovie.tmdbKey`, puis
+ * les réglages, et **dit** quand aucune clé n'existe au lieu de compter un zéro.
  */
 class ProviderHealthProbeTest {
 
@@ -62,8 +76,22 @@ class ProviderHealthProbeTest {
             return@runBlocking
         }
 
+        val cleTmdb = (System.getenv("MOOVIE_TMDB_KEY") ?: System.getProperty("moovie.tmdbKey"))
+            ?.trim()?.takeIf { it.isNotEmpty() }
+        val sansCle = cleTmdb == null &&
+            runCatching { SettingsRepository().tmdbApiKey.first() }.getOrDefault("").isBlank()
+        val catalogues: List<SourceProvider> = ProviderRegistry.all.map { p ->
+            if (p is FrVideoSrcProvider && cleTmdb != null) {
+                FrVideoSrcProvider(ExtractorRegistry.gateway) { m ->
+                    TmdbRepository().imdbId(cleTmdb, m is MediaRef.Episode, m.tmdbId)
+                }
+            } else {
+                p
+            }
+        }
+
         val porte = Semaphore(6)
-        val lignes = ProviderRegistry.all.map { provider ->
+        val lignes = catalogues.map { provider ->
             async {
                 porte.withPermit {
                     var liens = 0
@@ -97,6 +125,12 @@ class ProviderHealthProbeTest {
         val vivants = lignes.count { it.liens > 0 }
         println("\nCATALOGUES VIVANTS $vivants/${lignes.size}")
         lignes.filter { it.liens == 0 }.forEach { println("MUET ${it.nom}") }
+        if (sansCle) {
+            println(
+                "NON MESURE frvideosrc : aucune clé TMDB (MOOVIE_TMDB_KEY, -Dmoovie.tmdbKey " +
+                    "ou réglages), son zéro ne dit rien du catalogue",
+            )
+        }
 
         if (ProbeReport.demande) {
             ProbeReport.ecris(

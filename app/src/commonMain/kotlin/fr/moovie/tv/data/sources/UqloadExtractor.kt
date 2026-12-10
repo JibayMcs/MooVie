@@ -10,10 +10,9 @@ import fr.moovie.tv.shared.dispatcherEs
 import kotlinx.coroutines.withContext
 
 /**
- * Extracteur uqload — port de uqload_utils.py + _extract_uqload_media_url
- * (commit Movix 4d74237 « restore Fsvid, Vidzy and Uqload extraction »).
+ * Extracteur uqload (même format que celui relevé pour fsvid et vidzy).
  *
- * Nouveautés vs l'ancien portage : multi-TLD (uqload.is/.bz/.cx/…), extraction
+ * Ce que gère cette version : alias multi-TLD bornés (uqload.vc/.cx/.is), extraction
  * **HLS** (master.m3u8) en plus du MP4, dé-package Dean Edwards, et en-têtes
  * Referer/Origin alignés sur le domaine réel du lien.
  */
@@ -41,7 +40,9 @@ class UqloadExtractor(private val http: HttpGateway) : SourceExtractor {
             )
         } ?: return@withContext null
 
-        if ("File was deleted" in html) return@withContext null
+        // Deux formulations de fichier supprimé : l'ancienne, et celle que sert
+        // l'alias .cx depuis le 08/12/2026 (« …as it expired or has been deleted »).
+        if (SUPPRIME.any { it in html }) return@withContext null
         val media = extractMediaUrl(html) ?: return@withContext null
         val isHls = media.contains(".m3u8", ignoreCase = true)
 
@@ -92,16 +93,34 @@ class UqloadExtractor(private val http: HttpGateway) : SourceExtractor {
     private fun hostOf(url: String): String? =
         HOST.find(url)?.groupValues?.get(1)?.lowercase()?.trimEnd('.')
 
-    private fun rootOf(host: String?): String? {
-        if (host == null) return null
-        return ROOT_DOMAINS.firstOrNull { host == it || host.endsWith(".$it") }
-    }
+    /**
+     * Domaine enregistrable `uqload.<tld>` d'un hôte, ou null. Le TLD est une liste
+     * fermée (voir [ROOT]) : un alias inconnu n'est ni lu ni suivi, même s'il porte
+     * le nom. `strm8.uqload.vc` relève de `uqload.vc`.
+     */
+    private fun rootOf(host: String?): String? =
+        host?.let { ROOT.find(it)?.groupValues?.get(1)?.lowercase() }
 
     companion object {
-        private val ROOT_DOMAINS = listOf(
-            "uqload.is", "uqload.bz", "uqload.cx", "uqload.com",
-            "uqload.net", "uqload.org", "uqload.to", "uqload.io", "uqload.co",
+        /**
+         * Alias uqload connus : `vc` (principal, relevé le 08/12/2026) plus tous les anciens
+         * (`is`, `bz`, `cx`, `com`, `net`, `org`, `to`, `io`, `co`). Les liens d'embed d'un
+         * alias ancien restent valables des jours et sont re-résolus à la reprise d'un
+         * téléchargement : un alias ne se retire que prouvé mort au réseau. Liste fermée :
+         * `uqload.evil` ou `evil-uqload.vc` sont refusés.
+         */
+        private val ROOT = Regex(
+            """(?:^|\.)(uqload\.(?:vc|is|bz|cx|com|net|org|to|io|co))$""",
+            RegexOption.IGNORE_CASE,
         )
+
+        /**
+         * Marqueurs d'un fichier supprimé ou expiré. Constaté le 08/12/2026 : l'alias
+         * `uqload.cx` répond 301 vers `uqload.vc`, dont la page dit « File is no
+         * longer available as it expired or has been deleted » : un lien mort, pas
+         * un format nouveau. Le lien est alors rendu null sans chercher de média.
+         */
+        private val SUPPRIME = listOf("File was deleted", "File is no longer available")
         private val HOST = Regex("""^https://([^/:]+)""", RegexOption.IGNORE_CASE)
         private val EMBED_PREFIX = Regex("""^embed-""", RegexOption.IGNORE_CASE)
         private val HTML_SUFFIX = Regex("""\.html$""", RegexOption.IGNORE_CASE)
