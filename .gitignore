@@ -13,13 +13,18 @@
 keystore.properties
 opensubtitles.properties
 /.env
+# Keystores au format JKS et fichiers d'environnement, à toute profondeur :
+# un secret copié dans un sous-dossier (tools/dashboard/.env, dashboard.env)
+# ne doit pas devenir commitable. Les modèles *.env.example restent suivis.
+*.jks
+*.env
+!*.env.example
 /graphify-out/
 /.kotlin/
 
 # Outils de dev locaux, non versionnés (consignes projet)
 /CLAUDE.md
 /.claude/
-/build-tools/
 
 # Outils téléchargés pour l'empaquetage (appimagetool)
 /build-tools/

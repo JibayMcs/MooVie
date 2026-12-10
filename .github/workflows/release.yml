@@ -55,8 +55,38 @@ jobs:
         id: build
         run: bash .github/scripts/changelog.sh >> "$GITHUB_OUTPUT"
 
+  # Rien ne part en release sans que les tests passent. Les jobs de
+  # publication (apk, desktop, appimage, ipa) l'ont tous en `needs`, et
+  # publish-appimage en hérite par verify-appimage. Mêmes tâches que ci.yml,
+  # sans aucun secret : la signature reste confinée au job apk.
+  tests:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      # Sans libmpv, MpvHeadersTest s'ignore lui-même et passerait au vert.
+      - name: Installer libmpv
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libmpv2
+          ldconfig -p | grep 'libmpv\.so\.2' >/dev/null || { echo "libmpv.so.2 introuvable"; exit 1; }
+
+      - name: Tests desktop et Android
+        run: ./gradlew :app:desktopTest :app:testDebugUnitTest --no-daemon
+
   apk:
-    needs: changelog
+    needs: [changelog, tests]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -98,7 +128,7 @@ jobs:
           make_latest: ${{ !contains(github.ref_name, '-') }}
 
   desktop:
-    needs: changelog
+    needs: [changelog, tests]
     strategy:
       # Un OS en échec ne bloque pas les autres paquets.
       fail-fast: false
@@ -307,7 +337,7 @@ jobs:
   # iOS sans pouvoir les bâtir. Ce job est donc aussi la vérification de
   # compilation du portage.
   ipa:
-    needs: changelog
+    needs: [changelog, tests]
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -475,6 +505,7 @@ jobs:
   # compatible que vers l'avant, une image construite sur 24.04 ne démarrerait
   # pas sur les distributions plus anciennes.
   appimage:
+    needs: tests
     runs-on: ubuntu-latest
     container:
       image: ubuntu:22.04

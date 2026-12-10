@@ -336,7 +336,11 @@ android {
                 storeFile = rootProject.file(storePath)
                 storePassword = signingValue("storePassword", "KEYSTORE_PASSWORD")
                 keyAlias = signingValue("keyAlias", "KEY_ALIAS")
-                keyPassword = signingValue("keyPassword", "KEYSTORE_PASSWORD")
+                // La CI ne fournit qu'un mot de passe (KEYSTORE_PASSWORD), ce qui
+                // suppose la clé protégée comme le magasin. KEY_PASSWORD permet
+                // de les distinguer sans casser ce cas.
+                keyPassword = signingValue("keyPassword", "KEY_PASSWORD")
+                    ?: System.getenv("KEYSTORE_PASSWORD")
             }
         }
     }
@@ -387,8 +391,21 @@ tasks.withType<Test>().configureEach {
     // -Dmoovie.probe=1 est passé à la JVM Gradle, pas à celle des tests : on le
     // relaie explicitement, sinon la sonde se croit non demandée.
     System.getProperty("moovie.probe")?.let { systemProperty("moovie.probe", it) }
-    System.getProperty("moovie.probe.download")
-        ?.let { systemProperty("moovie.probe.download", it) }
+    // Sondes pilotées par l'environnement (MpvSubtitleFlickerProbe) : déclarées
+    // comme entrées, sinon changer de fichier vidéo ne relancerait rien.
+    val sondesEnv = listOf("PROBE_VIDEO", "PROBE_SRT", "PROBE_SRT2")
+        .mapNotNull { nom -> System.getenv(nom)?.let { nom to it } }
+    sondesEnv.forEach { (nom, valeur) -> inputs.property("env.$nom", valeur) }
+    // Une sonde mesure le réseau ou un vrai lecteur, pas le code : relancée à
+    // l'identique (mêmes --tests, mêmes propriétés), elle doit s'exécuter
+    // vraiment. Sans ces deux lignes, Gradle répond UP-TO-DATE ou FROM-CACHE,
+    // ne lance rien et ne rejoue pas la sortie standard : le relevé est vide.
+    val sondeDemandee = sondesEnv.isNotEmpty() ||
+        System.getProperties().stringPropertyNames().any { it == "moovie.probe" || it.startsWith("moovie.probe.") }
+    if (sondeDemandee) {
+        outputs.upToDateWhen { false }
+        outputs.cacheIf { false }
+    }
     // Mêmes relais pour les sondes qui prennent un flux en paramètre.
     listOf(
         "moovie.stream", "moovie.referer", "moovie.ua", "moovie.mpv.path",
@@ -413,6 +430,10 @@ tasks.withType<Test>().configureEach {
         "moovie.tmdb", "moovie.title", "moovie.season", "moovie.episode",
         // Trace d'épisodes (EpisodeTraceProbeTest) : liste d'épisodes, captures.
         "moovie.episodes", "moovie.frames", "moovie.at", "moovie.movie", "moovie.provider",
+        // Filtre réseau des sondes lancées par le MCP du tableau de bord
+        // (DnsPublic, FabriqueSocketsPublics) : sans ce relais, la JVM de test
+        // ne le voit pas et une trace peut viser le réseau local.
+        "moovie.publicOnly",
     ).forEach { key ->
         System.getProperty(key)?.let { systemProperty(key, it) }
     }
@@ -744,3 +765,51 @@ val packageAppImage by tasks.registering {
 dependencies {
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.3")
 }
+
+// ---------------------------------------------------------------------------
+// Paquet des sondes : exécutable sans Gradle (le Pi, aarch64, n'a ni JDK ni SDK).
+//
+//   ./gradlew :app:probeBundle   → app/build/probe-bundle/  (+ probe-bundle.zip)
+//
+// Le paquet contient les classes compilées du desktop (main et test, sondes
+// comprises, avec leurs ressources de test), toutes les bibliothèques du
+// classpath d'exécution des tests desktop, et run-probes.sh. Ce dernier lance
+// les sondes avec `java` seul, via le lanceur JUnit 4 déjà présent dans lib/ :
+// kotlin("test") résout sur kotlin-test-junit, donc les sondes sont des tests
+// JUnit 4 (org.junit.runner.JUnitCore suffit, pas besoin de junit-platform).
+//
+// Aucun secret n'y entre : ni keystore, ni local.properties, ni config.json. Seuls
+// des .class, des .jar et le script partent dans le paquet.
+// ---------------------------------------------------------------------------
+val probeBundleDir = layout.buildDirectory.dir("probe-bundle")
+
+val probeBundle by tasks.registering(Sync::class) {
+    group = "verification"
+    description = "Paquet autonome des sondes, exécutable avec java seul (voir tools/dashboard/README.md)."
+    val desktop = kotlin.targets.getByName("desktop")
+    val principal = desktop.compilations.getByName("main")
+    val tests = desktop.compilations.getByName("test")
+    dependsOn(tests.compileTaskProvider)
+    into(probeBundleDir)
+    from(principal.output.allOutputs) { into("classes/main") }
+    from(tests.output.allOutputs) { into("classes/test") }
+    from(configurations.getByName("desktopTestRuntimeClasspath")) {
+        into("lib")
+        include("*.jar")
+    }
+    from(rootProject.file("tools/dashboard/probe")) {
+        include("run-probes.sh")
+        filePermissions { unix("rwxr-xr-x") }
+    }
+}
+
+val probeBundleZip by tasks.registering(Zip::class) {
+    group = "verification"
+    description = "Archive probe-bundle.zip du paquet des sondes."
+    dependsOn(probeBundle)
+    from(probeBundleDir)
+    archiveFileName.set("probe-bundle.zip")
+    destinationDirectory.set(layout.buildDirectory)
+}
+
+tasks.named("probeBundle") { finalizedBy("probeBundleZip") }

@@ -1,0 +1,111 @@
+name: CI
+
+# Tests JVM, Android et dashboard à chaque push et pull request.
+#
+# ci-ios.yml ne se déclenche que sur commonMain, iosMain et la config Gradle :
+# un changement limité à jvmCommon, androidMain, desktopMain, à un dossier de
+# tests ou à tools/dashboard ne lançait aucune CI, alors que jvmCommon porte le
+# réseau, le relais de flux et le cast. Ce workflow couvre tout `app/**` et
+# `tools/**`, plus la config de build qui les compile.
+#
+# Aucun secret n'est lu ici : les pull requests venant d'un fork tournent sans
+# eux, et rien de ce qui est vérifié n'en a besoin (lintVitalRelease n'a pas
+# besoin du keystore, la signature n'intervient qu'à l'assemblage).
+on:
+  push:
+    paths:
+      - 'app/**'
+      - 'tools/**'
+      - 'build.gradle.kts'
+      - 'settings.gradle.kts'
+      - 'gradle.properties'
+      - 'gradle/**'
+      - '.github/workflows/ci.yml'
+  pull_request:
+    paths:
+      - 'app/**'
+      - 'tools/**'
+      - 'build.gradle.kts'
+      - 'settings.gradle.kts'
+      - 'gradle.properties'
+      - 'gradle/**'
+      - '.github/workflows/ci.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Un nouveau push sur la même branche rend le précédent run inutile.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # desktopTest couvre commonMain, jvmCommon et desktopMain ; testDebugUnitTest
+  # les tests de app/src/androidUnitTest, qui ne tournaient nulle part.
+  # lintVitalRelease est le lint fatal que seul assembleRelease lance : sans lui,
+  # une erreur de ressources (ExtraTranslation, par exemple) n'apparaissait
+  # qu'au moment du tag, dans la CI de publication.
+  gradle:
+    # 24.04 et non ubuntu-latest : le paquet libmpv2 (libmpv.so.2) est propre à
+    # cette version, 22.04 ne sert que libmpv1.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      # MpvHeadersTest s'ignore lui-même si libmpv est introuvable : sans cette
+      # installation, il passerait au vert sans rien vérifier.
+      - name: Installer libmpv
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libmpv2
+
+      # Échoue tôt plutôt que de laisser MpvHeadersTest s'ignorer en silence.
+      - name: Vérifier que libmpv est chargeable
+        run: |
+          ldconfig -p | grep 'libmpv\.so\.2' >/dev/null || { echo "libmpv.so.2 introuvable"; exit 1; }
+          ldconfig -p | grep 'libmpv\.so'
+
+      - name: Tests desktop (commonMain, jvmCommon, desktopMain)
+        run: ./gradlew :app:desktopTest --no-daemon
+
+      - name: Tests unitaires Android
+        run: ./gradlew :app:testDebugUnitTest --no-daemon
+
+      - name: Lint fatal de la release
+        run: ./gradlew :app:lintVitalRelease --no-daemon
+
+      - name: Rapports de tests
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: rapports-tests
+          path: |
+            app/build/reports/tests/
+            app/build/reports/lint-results-*.html
+            app/build/test-results/
+          retention-days: 7
+          if-no-files-found: ignore
+
+  # Les tests du dashboard des sources n'utilisent que la bibliothèque standard
+  # de Node : aucun npm install.
+  dashboard:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Tests du dashboard
+        run: node --test tools/dashboard/
