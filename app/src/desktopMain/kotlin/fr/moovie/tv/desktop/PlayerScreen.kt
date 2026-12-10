@@ -7,7 +7,6 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.Canvas
@@ -43,7 +42,6 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -74,9 +72,11 @@ import androidx.compose.ui.input.pointer.pointerInput
 import java.awt.Point
 import java.awt.Toolkit
 import java.awt.image.BufferedImage
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
+import kotlin.math.roundToInt
 import fr.moovie.tv.data.intro.IntroDbRepository
 import fr.moovie.tv.data.intro.IntroMedia
 import fr.moovie.tv.data.remote.RemoteKey
@@ -178,6 +178,57 @@ import org.jetbrains.compose.resources.stringResource
  */
 private const val PREFETCH_AT = 0.80
 
+
+/**
+ * Écart de position entre deux relevés (500 ms) au-delà duquel on tient pour
+ * acquis un saut plutôt qu'une lecture : même à vitesse x2, la tête n'avance
+ * que d'une seconde par relevé.
+ */
+private const val SAUT_DETECTE_MS = 3_000L
+
+/**
+ * Segment (intro ou générique) sous la tête de lecture, ou null. Un générique
+ * sans borne de fin reste actif jusqu'au bout du média.
+ */
+private fun segmentActif(media: IntroMedia?, positionMs: Long): SkipKind? {
+    val intro = media?.intro?.firstOrNull()
+    val credits = media?.credits?.firstOrNull()
+    return when {
+        intro?.endMs != null && positionMs >= (intro.startMs ?: 0L) && positionMs <= intro.endMs ->
+            SkipKind.INTRO
+        credits?.startMs != null && positionMs >= credits.startMs &&
+            (credits.endMs == null || positionMs <= credits.endMs) -> SkipKind.CREDITS
+        else -> null
+    }
+}
+
+/**
+ * Trame vidéo courante, letterboxée comme `ContentScale.Fit`.
+ *
+ * La trame est lue **au dessin**, jamais dans une composition : chaque image
+ * publiée par le moteur (25 à 60 par seconde) ne fait qu'invalider ce dessin.
+ * Lue dans le contenu de la `Box` du lecteur, qui est inline, elle faisait
+ * recomposer tout l'écran à chaque trame : effets, `remember`, barre de
+ * contrôles.
+ */
+@Composable
+private fun VideoFrame(surface: MpvVideoSurface, modifier: Modifier = Modifier) {
+    Canvas(modifier) {
+        val img = surface.image ?: return@Canvas
+        if (img.width <= 0 || img.height <= 0 || size.width <= 0f || size.height <= 0f) return@Canvas
+        val echelle = minOf(size.width / img.width, size.height / img.height)
+        val largeur = (img.width * echelle).roundToInt()
+        val hauteur = (img.height * echelle).roundToInt()
+        drawImage(
+            image = img,
+            dstOffset = IntOffset(
+                ((size.width - largeur) / 2f).roundToInt(),
+                ((size.height - hauteur) / 2f).roundToInt(),
+            ),
+            dstSize = IntSize(largeur, hauteur),
+        )
+    }
+}
 
 /**
  * Touches qui, en sortant de l'écran de veille, relancent aussi la lecture.
@@ -335,6 +386,11 @@ internal fun DesktopPlayerScreen(
     KeepAwakeWhile(isPlaying)
     var timeMs by remember { mutableStateOf(0L) }
     var lengthMs by remember { mutableStateOf(0L) }
+    // Segment actif sous la tête de lecture, tenu à jour par la boucle de
+    // suivi. Le dériver de `timeMs` dans la composition, c'était relire la
+    // position dans le corps de l'écran, donc le recomposer en entier toutes
+    // les 500 ms.
+    var activeSkip by remember { mutableStateOf<SkipKind?>(null) }
     // Remplissage du cache pendant une mise en mémoire tampon (0-100). mpv le
     // dit explicitement (`paused-for-cache`), là où libVLC obligeait à le
     // déduire d'une horloge qui avance.
@@ -494,7 +550,11 @@ internal fun DesktopPlayerScreen(
             val d = runCatching { controller.durationMs() }.getOrDefault(0L)
             if (t > 0) saveScope.launch { progress.save(sortant, t, d) }
         }
-        mediaKeySortant.value = mediaKey
+        // Vide le temps de l'ouverture : le moteur ne joue plus l'ancien fichier
+        // et pas encore le nouveau, une position relevée à cet instant
+        // n'appartient à aucun des deux. Rien ne s'écrit sous une clé vide.
+        mediaKeySortant.value = ""
+        activeSkip = null
 
         val resumeAt = if (mediaKey.isNotBlank()) progress.position(mediaKey) else 0L
 
@@ -521,6 +581,9 @@ internal fun DesktopPlayerScreen(
                 moteur.ajouteSousTitres(subtitles.values)
             }
         }
+        // Le moteur joue désormais ce média : c'est sous sa clé que la sortie,
+        // la fermeture de la fenêtre et la boucle de suivi écriront.
+        mediaKeySortant.value = mediaKey
     }
 
     /** Clé de titre (`tv:<id>`) : la préférence audio vaut pour toute la série. */
@@ -553,15 +616,42 @@ internal fun DesktopPlayerScreen(
         bufferingVisible = true
     }
 
-    // Suivi de l'état du lecteur + sauvegarde périodique de la position (30 s).
+    // ── Intro / générique (TheIntroDB) ───────────────────────────────────────
+    // Mêmes segments que sur Android TV : repérés sur la barre de progression,
+    // et proposés au saut par le bouton « Passer ».
+    val pid = remember(mediaKey) { parseMediaKey(mediaKey) }
+    var media by remember(streamUrl) { mutableStateOf<IntroMedia?>(null) }
+
+    // Fermeture de la fenêtre : écrit la position **avant** que la composition
+    // ne se défasse, et l'attend. Voir SortieApp (Main.kt) : la sauvegarde de
+    // l'`onDispose` ci-dessous n'aboutissait pas dans ce cas.
+    DisposableEffect(Unit) {
+        val retire = SortieApp.avantSortie {
+            val cle = mediaKeySortant.value
+            val t = runCatching { controller.positionMs() }.getOrDefault(0L)
+            val d = runCatching { controller.durationMs() }.getOrDefault(0L)
+            if (cle.isNotBlank() && t > 0) progress.save(cle, t, d)
+        }
+        onDispose { retire() }
+    }
+
+    // Suivi de l'état du lecteur + sauvegarde de la position : toutes les 30 s
+    // en lecture, et tout de suite sur une pause ou un saut, comme sur Android.
+    //
+    // Position et durée ne sont lues par la composition que dans des lambdas
+    // (barre de progression) : les rafraîchir ici ne recompose pas l'écran.
+    // Le segment actif, lui, se calcule ici et ne change d'état que lorsqu'on
+    // entre dans un segment ou qu'on en sort.
     LaunchedEffect(mediaKey) {
-        var ticks = 0
         var dernierSavePos = -1L
         var dernierSaveAt = -1L
         var prefetchAsked = false
+        var etaitEnLecture = false
+        var tempsPrecedent = -1L
         while (true) {
             delay(500)
-            isPlaying = controller.isPlaying
+            val enLecture = controller.isPlaying
+            isPlaying = enLecture
             // Du contrôleur : pendant un seek il rend la cible demandée, sinon
             // la barre repart en arrière le temps que le flux se replace, ce
             // qui se lit comme un seek qui a échoué.
@@ -572,37 +662,45 @@ internal fun DesktopPlayerScreen(
             if (time > 1_000) everPlayed = true
             timeMs = time
             lengthMs = controller.durationMs()
-            ticks++
-            if (mediaKey.isNotBlank() && isPlaying) {
+            activeSkip = segmentActif(media, time)
+
+            // Seulement une fois le fichier de cette clé ouvert : pendant
+            // l'ouverture, la position relevée n'est pas encore la sienne.
+            val cleOuverte = mediaKey.isNotBlank() && mediaKeySortant.value == mediaKey
+            // Une pause, ou un saut (la tête a bougé bien plus que les 500 ms
+            // écoulées, vitesse x2 comprise) : la position mérite d'être écrite
+            // sans attendre la cadence. La règle partagée garde son plancher de
+            // 10 s parcourues, une pause à deux secondes d'intervalle n'écrit rien.
+            val pause = etaitEnLecture && !enLecture && !finished
+            val saut = tempsPrecedent > 0 && time > 0 && kotlin.math.abs(time - tempsPrecedent) > SAUT_DETECTE_MS
+            etaitEnLecture = enLecture
+            tempsPrecedent = time
+            if (cleOuverte && (enLecture || pause)) {
                 // Règle partagée avec Android : 30 s et au moins 10 s de
                 // chemin parcouru entre deux écritures.
                 val maintenant = System.nanoTime() / 1_000_000
                 if (dernierSaveAt < 0) {
-                    dernierSavePos = timeMs
+                    dernierSavePos = time
                     dernierSaveAt = maintenant
-                } else if (shouldSaveProgress(timeMs, dernierSavePos, dernierSaveAt, maintenant)) {
-                    dernierSavePos = timeMs
+                } else if (
+                    shouldSaveProgress(time, dernierSavePos, dernierSaveAt, maintenant, urgent = pause || saut)
+                ) {
+                    dernierSavePos = time
                     dernierSaveAt = maintenant
-                    progress.save(mediaKey, timeMs, lengthMs)
+                    progress.save(mediaKey, time, lengthMs)
                 }
-
+            }
+            if (cleOuverte && enLecture) {
                 // Même déclencheur que sur Android : les catalogues répondent en
                 // plusieurs secondes, autant les payer pendant que l'épisode
                 // joue encore plutôt qu'après le générique.
-                if (!prefetchAsked && lengthMs > 0 && timeMs >= lengthMs * PREFETCH_AT) {
+                if (!prefetchAsked && lengthMs > 0 && time >= lengthMs * PREFETCH_AT) {
                     prefetchAsked = true
                     onPrefetchNext()
                 }
             }
         }
     }
-
-    // ── Intro / générique (TheIntroDB) ───────────────────────────────────────
-    // Mêmes segments que sur Android TV, pour les faire apparaître sur la barre
-    // de progression. Le desktop n'a pas (encore) les boutons « Passer » : ici
-    // l'information est purement visuelle.
-    val pid = remember(mediaKey) { parseMediaKey(mediaKey) }
-    var media by remember(streamUrl) { mutableStateOf<IntroMedia?>(null) }
 
     // Signalement d'un segment manquant à TheIntroDB.
     val reportViewModel = remember { ReportSegmentViewModel() }
@@ -630,21 +728,6 @@ internal fun DesktopPlayerScreen(
             pid.episode,
             controller.durationMs(),
         )
-    }
-
-    // Segment actif sous la tête de lecture. Dérivé de `timeMs`, déjà rafraîchi
-    // toutes les 500 ms par la boucle d'état : inutile d'en ajouter une seconde.
-    val activeSkip = remember(media, timeMs) {
-        val intro = media?.intro?.firstOrNull()
-        val credits = media?.credits?.firstOrNull()
-        when {
-            intro?.endMs != null && timeMs >= (intro.startMs ?: 0L) && timeMs <= intro.endMs ->
-                SkipKind.INTRO
-            // Générique sans borne de fin : actif jusqu'au bout du média.
-            credits?.startMs != null && timeMs >= credits.startMs &&
-                (credits.endMs == null || timeMs <= credits.endMs) -> SkipKind.CREDITS
-            else -> null
-        }
     }
 
     /**
@@ -737,10 +820,16 @@ internal fun DesktopPlayerScreen(
     // Sortie : sauvegarde la position puis libère le lecteur.
     DisposableEffect(Unit) {
         onDispose {
+            // Sous la clé du média que le moteur joue, **pas** sous `mediaKey` :
+            // cet effet n'est posé qu'une fois, et l'enchaînement d'épisodes ne
+            // démonte pas l'écran. La valeur capturée était celle du premier
+            // épisode, dont la reprise se faisait écraser par la position du
+            // dernier.
+            val cle = mediaKeySortant.value
             val t = runCatching { controller.positionMs() }.getOrDefault(0L)
             val d = runCatching { controller.durationMs() }.getOrDefault(0L)
-            if (mediaKey.isNotBlank() && t > 0) {
-                saveScope.launch { progress.save(mediaKey, t, d) }
+            if (cle.isNotBlank() && t > 0) {
+                saveScope.launch { progress.save(cle, t, d) }
             }
             // Sur un **fil dédié**, pas une coroutine : la fermeture est la
             // seule chose qui sépare « quitter le lecteur » de « la lecture
@@ -857,18 +946,7 @@ internal fun DesktopPlayerScreen(
                 }
             },
     ) {
-        // Frame vidéo courante, letterboxée. key(frameTick) force le redessin
-        // à chaque frame reçue de libVLC.
-        key(surface.frameTick) {
-            surface.image?.let { img ->
-                Image(
-                    bitmap = img,
-                    contentDescription = null,
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier.fillMaxSize(),
-                )
-            }
-        }
+        VideoFrame(surface, Modifier.fillMaxSize())
 
         // Titre du média : même overlay que sur Android TV.
         AnimatedVisibility(
@@ -1011,6 +1089,10 @@ internal fun DesktopPlayerScreen(
             }.getOrDefault(emptyList())
         }
 
+        val subsViewModel = remember { PlayerSubtitlesViewModel() }
+        val subsState by subsViewModel.state.collectAsState()
+        val subsFile by subsViewModel.file.collectAsState()
+
         fun reopen(url: String, hdrs: Map<String, String>, langue: String?, at: Long = controller.positionMs()) {
             qualityScope.launch {
                 withContext(Dispatchers.IO) {
@@ -1025,7 +1107,18 @@ internal fun DesktopPlayerScreen(
                     } else {
                         url
                     }
-                    runCatching { moteur.ouvre(cible, hdrs, departMs = at.coerceAtLeast(0), langueAudio = langue) }
+                    val ouvert = runCatching {
+                        moteur.ouvre(cible, hdrs, departMs = at.coerceAtLeast(0), langueAudio = langue)
+                    }.getOrDefault(false)
+                    // `loadfile replace` emporte les pistes ajoutées au fichier
+                    // précédent : sans les remettre, changer de source ou de
+                    // qualité perdait les sous-titres du flux et celui qu'on
+                    // avait chargé en ligne, alors que le menu le disait actif.
+                    // Le fichier est relu ici, à l'instant, pas capturé.
+                    if (ouvert) {
+                        moteur.ajouteSousTitres(subtitles.values)
+                        subsViewModel.file.value?.let { controller.loadExternalSubtitle(it) }
+                    }
                 }
             }
         }
@@ -1132,8 +1225,11 @@ internal fun DesktopPlayerScreen(
                 scrubbing = false,
                 // Intro / générique repérés sur la barre, comme sur Android TV.
                 segments = remember(media) { media?.toPlayerSegments().orEmpty() },
-                showEpisodeButtons = nextSeason > 0 || nextEpisode > 0,
-                canGoPrevious = nextEpisode > 1,
+                // Même règle que sur Android : tirée de l'épisode **courant**.
+                // Déduite du suivant, elle visait l'épisode 0 au premier d'une
+                // saison et cachait les boutons sur le dernier de la série.
+                showEpisodeButtons = pid?.isTv == true,
+                canGoPrevious = pid != null && pid.isTv && pid.episode > 1,
                 playFocus = playFocus,
                 onBack = onBack,
                 onTogglePause = { controller.togglePause() },
@@ -1142,15 +1238,19 @@ internal fun DesktopPlayerScreen(
                 onCommitScrub = {},
                 onNudgeScrub = {},
                 onPreviousEpisode = {
-                    if (nextEpisode > 1) onNextEpisode(nextSeason, nextEpisode - 2)
+                    pid?.takeIf { it.isTv && it.episode > 1 }?.let { onNextEpisode(it.season, it.episode - 1) }
                 },
                 onNextEpisode = {
+                    // Voir PlayerScreen (Android) : « Suivant » vaut fin de
+                    // l'épisode courant, sinon les titres sans données
+                    // TheIntroDB n'ont aucun chemin vers « vu ». Sur le dernier
+                    // épisode, il n'y a plus rien à enchaîner : retour à la
+                    // fiche, comme quand on passe le générique.
+                    markFinished()
                     if (nextSeason > 0 && nextEpisode > 0) {
-                        // Voir PlayerScreen (Android) : « Suivant » vaut fin de
-                        // l'épisode courant, sinon les titres sans données
-                        // TheIntroDB n'ont aucun chemin vers « vu ».
-                        markFinished()
                         onNextEpisode(nextSeason, nextEpisode)
+                    } else {
+                        onBack()
                     }
                 },
                 // Seulement sur une série : la clé de média porte l'identifiant
@@ -1314,9 +1414,6 @@ internal fun DesktopPlayerScreen(
             )
         }
 
-        val subsViewModel = remember { PlayerSubtitlesViewModel() }
-        val subsState by subsViewModel.state.collectAsState()
-        val subsFile by subsViewModel.file.collectAsState()
         // Le fichier arrive déjà recalé : le lecteur n'a rien à calculer.
         LaunchedEffect(subsFile) { controller.loadExternalSubtitle(subsFile) }
         DisposableEffect(Unit) { onDispose { subsViewModel.onLeave() } }

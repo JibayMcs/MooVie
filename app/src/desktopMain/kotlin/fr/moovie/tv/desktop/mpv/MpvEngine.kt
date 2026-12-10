@@ -7,6 +7,9 @@ import com.sun.jna.ptr.PointerByReference
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.locks.ReentrantReadWriteLock
+import kotlin.concurrent.read
+import kotlin.concurrent.write
 
 /**
  * Une image prête à dessiner, en BGRA — l'ordre d'octets qu'attend Skia.
@@ -73,6 +76,20 @@ internal class MpvEngine(
     @Volatile
     private var ctx: Pointer? = null
 
+    /**
+     * Garde du contexte natif. `@Volatile` sur [ctx] ne suffit pas : un appel
+     * lit le pointeur, puis appelle mpv : si [ferme] passe entre les deux,
+     * l'appel part sur un contexte déjà détruit, et c'est un SIGSEGV. Tout
+     * appel natif sur [ctx] se fait donc sous le verrou de lecture (ils restent
+     * concurrents entre eux, l'API mpv l'accepte), et la fermeture retire le
+     * contexte sous le verrou d'écriture : une fois qu'elle l'a obtenu, plus
+     * aucun appel n'est en vol, et aucun ne pourra plus partir.
+     *
+     * Les deux fils du moteur n'en ont pas besoin pour leurs propres appels :
+     * la fermeture les attend avant de libérer quoi que ce soit.
+     */
+    private val verrou = ReentrantReadWriteLock()
+
     @Volatile
     private var rendu: Pointer? = null
 
@@ -85,6 +102,16 @@ internal class MpvEngine(
 
     @Volatile
     private var vivant = false
+
+    /**
+     * Posé par [ferme], jamais retiré : un moteur fermé ne redémarre pas.
+     * L'ouverture vit sur un autre fil que la fermeture ; si l'écran est
+     * démonté avant qu'elle ait monté mpv, [ferme] ne trouve rien à détruire,
+     * puis l'ouverture monte une instance que plus personne ne fermera, soit une
+     * bande-annonce qui joue derrière une fiche quittée.
+     */
+    @Volatile
+    private var clos = false
 
     @Volatile
     private var charge = false
@@ -150,8 +177,43 @@ internal class MpvEngine(
             return false
         }
         if (ctx == null && !demarre(lib)) return false
-        val contexte = ctx ?: return false
+        // La configuration et le `loadfile` sous le verrou de lecture : une
+        // fermeture qui arrive pendant ce temps attend qu'ils soient finis au
+        // lieu de détruire le contexte sous leurs pieds. L'attente du média,
+        // elle, se fait hors verrou, sans quoi la fermeture patienterait
+        // jusqu'à trente secondes.
+        val attente = verrou.read {
+            val contexte = ctx
+            if (contexte == null || !vivant) return false
+            configureEtCharge(lib, contexte, url, entetes, departMs, urlAudio, langueAudio)
+        } ?: return false
+        // Réseau : DNS + connexion + entêtes de conteneur. Au-delà, le flux ne
+        // répondra pas davantage : on rend un échec franc, pas une attente.
+        if (!attente.await(OUVERTURE_MAX_S, TimeUnit.SECONDS)) {
+            surErreur("ouverture sans réponse après ${OUVERTURE_MAX_S}s : $url")
+            return false
+        }
+        // Fermé pendant l'attente : le latch a été relâché par la fermeture,
+        // pas par un média : l'ouverture a perdu la course, et c'est un échec.
+        if (!vivant) return false
+        return ouvertureReussie
+    }
 
+    /**
+     * Pose les options du média puis lance `loadfile`. Rend le latch à
+     * attendre, ou null si mpv a refusé l'ouverture. Appelée sous le verrou de
+     * lecture : [contexte] reste valide jusqu'au retour.
+     */
+    @Suppress("LongParameterList")
+    private fun configureEtCharge(
+        lib: Libmpv,
+        contexte: Pointer,
+        url: String,
+        entetes: Map<String, String>,
+        departMs: Long,
+        urlAudio: String?,
+        langueAudio: String?,
+    ): CountDownLatch? {
         entetes.entries.firstOrNull { it.key.equals("User-Agent", ignoreCase = true) }
             ?.let { lib.mpv_set_property_string(contexte, "user-agent", it.value) }
         entetes.entries.firstOrNull { it.key.equals("Referer", ignoreCase = true) }
@@ -186,6 +248,11 @@ internal class MpvEngine(
         // reste prioritaire. Toujours réécrite, vide quand rien n'est demandé,
         // pour qu'un média précédent ne laisse pas sa langue au suivant.
         lib.mpv_set_property_string(contexte, "alang", langueAudio.orEmpty())
+        // Même raison pour les sous-titres : une piste choisie sur le média
+        // précédent ne doit pas s'afficher d'office sur le suivant. Le contrat
+        // posé au démarrage (`sid=no`, l'affichage est un choix explicite) vaut
+        // pour chaque média, pas seulement pour le premier.
+        lib.mpv_set_property_string(contexte, "sid", "no")
 
         termine = false
         charge = false
@@ -203,18 +270,9 @@ internal class MpvEngine(
         val code = lib.mpv_command(contexte, arrayOf("loadfile", url, "replace", null))
         if (code < 0) {
             surErreur("ouverture refusée : ${lib.mpv_error_string(code)}")
-            return false
+            return null
         }
-        // Réseau : DNS + connexion + entêtes de conteneur. Au-delà, le flux ne
-        // répondra pas davantage — on rend un échec franc, pas une attente.
-        if (!attente.await(OUVERTURE_MAX_S, TimeUnit.SECONDS)) {
-            surErreur("ouverture sans réponse après ${OUVERTURE_MAX_S}s : $url")
-            return false
-        }
-        // Fermé pendant l'attente : le latch a été relâché par la fermeture,
-        // pas par un média — l'ouverture a perdu la course, et c'est un échec.
-        if (!vivant) return false
-        return ouvertureReussie
+        return attente
     }
 
     /**
@@ -226,6 +284,7 @@ internal class MpvEngine(
      */
     @Synchronized
     private fun demarre(lib: Libmpv): Boolean {
+        if (clos) return false
         if (ctx != null) return true
         val contexte = lib.mpv_create() ?: run {
             surErreur("mpv_create a rendu null")
@@ -323,10 +382,17 @@ internal class MpvEngine(
 
     @Synchronized
     fun ferme() {
+        clos = true
         val lib = mpv ?: return
-        val contexte = ctx ?: return
-        vivant = false
-        ctx = null
+        // Retirer le contexte sous le verrou d'écriture : les appels en vol
+        // (une ouverture qui configure, une lecture de propriété) se terminent
+        // d'abord, et ceux qui suivent trouvent `ctx` nul et ne partent pas.
+        val (contexte, contexteRendu) = verrou.write {
+            val contexte = ctx ?: return
+            vivant = false
+            ctx = null
+            contexte to rendu.also { rendu = null }
+        }
         // Une ouverture en vol attend son média : la relâcher, en échec — la
         // fermeture a gagné, et personne ne doit rester bloqué trente secondes
         // sur un lecteur déjà mort.
@@ -336,13 +402,33 @@ internal class MpvEngine(
         // une erreur rattrapable.
         lib.mpv_wakeup(contexte)
         trameDispo.release()
-        fils.forEach { runCatching { it.join(FIN_FIL_MS) } }
+        val enVol = fils.toList()
         fils.clear()
-        rendu?.let {
+        enVol.forEach { runCatching { it.join(FIN_FIL_MS) } }
+        val retardataires = enVol.filter { it.isAlive }
+        if (retardataires.isEmpty()) {
+            libere(lib, contexte, contexteRendu)
+            return
+        }
+        // Un fil n'est pas sorti dans le délai (un rendu ou une attente
+        // d'événement bloqués dans mpv). Libérer maintenant, ce serait le
+        // SIGSEGV que l'attente devait éviter. On coupe le média tout de
+        // suite, pour que le son ne survive pas à l'écran, et la libération
+        // attend les retardataires sur un fil à elle.
+        println("[mpv] fermeture : ${retardataires.joinToString { it.name }} encore actif, libération différée")
+        lib.mpv_command(contexte, arrayOf("stop", null))
+        Thread({
+            retardataires.forEach { runCatching { it.join() } }
+            libere(lib, contexte, contexteRendu)
+        }, "moovie-mpv-liberation").apply { isDaemon = true }.start()
+    }
+
+    /** Libère rendu puis instance. Les deux fils du moteur doivent être sortis. */
+    private fun libere(lib: Libmpv, contexte: Pointer, contexteRendu: Pointer?) {
+        contexteRendu?.let {
             lib.mpv_render_context_set_update_callback(it, null, null)
             lib.mpv_render_context_free(it)
         }
-        rendu = null
         reveil = null
         lib.mpv_terminate_destroy(contexte)
     }
@@ -687,78 +773,83 @@ internal class MpvEngine(
         if (chemin == null && notre == null) return
         if (notre != null) commande("sub-remove", notre.toString())
         idSousTitreExterne = null
-        if (chemin != null) {
-            commande("sub-add", chemin, "select")
+        if (chemin != null && commande("sub-add", chemin, "select")) {
             // `sub-add … select` vient de sélectionner la piste ajoutée : `sid`
             // *est* son identifiant. `mpv_command` est synchrone, la lecture
-            // qui suit voit donc bien la piste montée.
+            // qui suit voit donc bien la piste montée. **Sur un succès
+            // seulement** : un ajout refusé laisse `sid` sur la piste
+            // d'avant, une piste du flux que le prochain `sub-remove`
+            // aurait arrachée au média en la croyant nôtre.
             idSousTitreExterne = lisEntier("sid")
         }
     }
 
     // ── Lecture/écriture de propriétés ────────────────────────────────────
 
-    private fun commande(vararg args: String) {
-        val lib = mpv ?: return
-        val contexte = ctx ?: return
+    /**
+     * Exécute [bloc] avec un contexte garanti vivant jusqu'à son retour, ou
+     * rend null si le moteur n'est pas (ou plus) monté. Voir [verrou].
+     */
+    private inline fun <T> avecContexte(bloc: (Libmpv, Pointer) -> T): T? {
+        val lib = mpv ?: return null
+        return verrou.read {
+            val contexte = ctx ?: return null
+            bloc(lib, contexte)
+        }
+    }
+
+    /** Vrai si mpv a accepté la commande. */
+    private fun commande(vararg args: String): Boolean = avecContexte { lib, contexte ->
         val code = lib.mpv_command(contexte, arrayOf(*args, null))
         // Diagnostic, pas une panne : un seek refusé sur un flux non seekable
         // ne doit pas déclencher la cascade de sources. surErreur est réservé
         // à ce qui compromet la lecture elle-même.
         if (code < 0) println("[mpv] commande ${args.first()} : ${lib.mpv_error_string(code)}")
-    }
+        code >= 0
+    } ?: false
 
-    private fun lisDouble(nom: String): Double? {
-        val lib = mpv ?: return null
-        val contexte = ctx ?: return null
+    private fun lisDouble(nom: String): Double? = avecContexte { lib, contexte ->
         val valeur = Memory(8)
-        if (lib.mpv_get_property(contexte, nom, Libmpv.FORMAT_DOUBLE, valeur) < 0) return null
-        return valeur.getDouble(0)
+        if (lib.mpv_get_property(contexte, nom, Libmpv.FORMAT_DOUBLE, valeur) < 0) null
+        else valeur.getDouble(0)
     }
 
-    private fun lisEntier(nom: String): Long? {
-        val lib = mpv ?: return null
-        val contexte = ctx ?: return null
+    private fun lisEntier(nom: String): Long? = avecContexte { lib, contexte ->
         val valeur = Memory(8)
-        if (lib.mpv_get_property(contexte, nom, Libmpv.FORMAT_INT64, valeur) < 0) return null
-        return valeur.getLong(0)
+        if (lib.mpv_get_property(contexte, nom, Libmpv.FORMAT_INT64, valeur) < 0) null
+        else valeur.getLong(0)
     }
 
-    private fun lisDrapeau(nom: String): Boolean? {
-        val lib = mpv ?: return null
-        val contexte = ctx ?: return null
+    private fun lisDrapeau(nom: String): Boolean? = avecContexte { lib, contexte ->
         val valeur = Memory(4)
-        if (lib.mpv_get_property(contexte, nom, Libmpv.FORMAT_FLAG, valeur) < 0) return null
-        return valeur.getInt(0) != 0
+        if (lib.mpv_get_property(contexte, nom, Libmpv.FORMAT_FLAG, valeur) < 0) null
+        else valeur.getInt(0) != 0
     }
 
-    private fun lisTexte(nom: String): String? {
-        val lib = mpv ?: return null
-        val contexte = ctx ?: return null
-        val brut = lib.mpv_get_property_string(contexte, nom) ?: return null
-        val valeur = brut.getString(0)
-        lib.mpv_free(brut)
-        return valeur
+    private fun lisTexte(nom: String): String? = avecContexte { lib, contexte ->
+        lib.mpv_get_property_string(contexte, nom)?.let { brut ->
+            val valeur = brut.getString(0)
+            lib.mpv_free(brut)
+            valeur
+        }
     }
 
     private fun poseDouble(nom: String, valeur: Double) {
-        val lib = mpv ?: return
-        val contexte = ctx ?: return
-        val donnee = Memory(8).apply { setDouble(0, valeur) }
-        lib.mpv_set_property(contexte, nom, Libmpv.FORMAT_DOUBLE, donnee)
+        avecContexte { lib, contexte ->
+            val donnee = Memory(8).apply { setDouble(0, valeur) }
+            lib.mpv_set_property(contexte, nom, Libmpv.FORMAT_DOUBLE, donnee)
+        }
     }
 
     private fun poseDrapeau(nom: String, valeur: Boolean) {
-        val lib = mpv ?: return
-        val contexte = ctx ?: return
-        val donnee = Memory(4).apply { setInt(0, if (valeur) 1 else 0) }
-        lib.mpv_set_property(contexte, nom, Libmpv.FORMAT_FLAG, donnee)
+        avecContexte { lib, contexte ->
+            val donnee = Memory(4).apply { setInt(0, if (valeur) 1 else 0) }
+            lib.mpv_set_property(contexte, nom, Libmpv.FORMAT_FLAG, donnee)
+        }
     }
 
     private fun poseTexte(nom: String, valeur: String) {
-        val lib = mpv ?: return
-        val contexte = ctx ?: return
-        lib.mpv_set_property_string(contexte, nom, valeur)
+        avecContexte { lib, contexte -> lib.mpv_set_property_string(contexte, nom, valeur) }
     }
 
     internal companion object {

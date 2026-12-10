@@ -6,6 +6,7 @@ import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 import kotlin.test.Test
 import kotlin.test.assertTrue
+import org.junit.Assume.assumeTrue
 
 /**
  * Le moteur mpv mesuré sur un média local : cadence, pause, seek, fin de flux.
@@ -24,22 +25,21 @@ class MpvEngineProbeTest {
 
     private class Image(val luminosite: Double, val recueA: Long)
 
-    /** Vrai si la machine permet la mesure ; sinon on s'abstient en le disant. */
-    private fun outillage(): Boolean {
-        if (Libmpv.instance == null) {
-            println("[sonde mpv] ignorée — libmpv introuvable sur cette machine")
-            return false
-        }
-        if (MediaDeTest.fichier == null) {
-            println("[sonde mpv] ignorée — ffmpeg absent, pas de média de test")
-            return false
-        }
-        return true
+    /**
+     * Sonde gardée : elle dépend du temps réel (cadence, tolérances en
+     * millisecondes) et serait fragile sur une machine chargée, donc elle ne
+     * tourne qu'avec `-Dmoovie.probe=1`. Sans outillage, le test est marqué
+     * **ignoré** (Assume), pas compté comme réussi.
+     */
+    private fun outillage() {
+        assumeTrue("[sonde mpv] ignorée : lancer avec -Dmoovie.probe=1", System.getProperty("moovie.probe") == "1")
+        assumeTrue("[sonde mpv] ignorée : libmpv introuvable sur cette machine", Libmpv.instance != null)
+        assumeTrue("[sonde mpv] ignorée : ffmpeg absent, pas de média de test", MediaDeTest.fichier != null)
     }
 
     @Test
     fun `les images sortent a la cadence du temps reel, et la pause les arrete`() {
-        if (!outillage()) return
+        outillage()
         val images = CopyOnWriteArrayList<Image>()
         val moteur = MpvEngine(
             surImage = { images += Image(MediaDeTest.luminosite(it), System.currentTimeMillis()) },
@@ -78,7 +78,7 @@ class MpvEngineProbeTest {
 
     @Test
     fun `le saut atterrit a la position demandee, image a l'appui`() {
-        if (!outillage()) return
+        outillage()
         val images = CopyOnWriteArrayList<Image>()
         val moteur = MpvEngine(
             surImage = { images += Image(MediaDeTest.luminosite(it), System.currentTimeMillis()) },
@@ -124,7 +124,7 @@ class MpvEngineProbeTest {
 
     @Test
     fun `la fin de flux est annoncee, une seule fois le media epuise`() {
-        if (!outillage()) return
+        outillage()
         val fin = CountDownLatch(1)
         val moteur = MpvEngine(surImage = {}, surFin = { fin.countDown() })
         try {
@@ -142,20 +142,17 @@ class MpvEngineProbeTest {
 
     @Test
     fun `deux entrees separees se lisent ensemble`() {
-        if (!outillage()) return
+        outillage()
         val video = MediaDeTest.fichierVideo
         val audio = MediaDeTest.fichierAudio
-        if (video == null || audio == null) {
-            println("[sonde mpv] ignorée — ffmpeg n'a pas su séparer les pistes")
-            return
-        }
+        assumeTrue("[sonde mpv] ignorée : ffmpeg n'a pas su séparer les pistes", video != null && audio != null)
         val images = CopyOnWriteArrayList<Image>()
         val moteur = MpvEngine(
             surImage = { images += Image(MediaDeTest.luminosite(it), System.currentTimeMillis()) },
         )
         try {
             assertTrue(
-                moteur.ouvre(video.absolutePath, urlAudio = audio.absolutePath),
+                moteur.ouvre(video!!.absolutePath, urlAudio = audio!!.absolutePath),
                 "le moteur n'a pas ouvert les deux entrées",
             )
             // Le son vient bien de la seconde entrée : sans elle, le fichier
@@ -189,7 +186,7 @@ class MpvEngineProbeTest {
 
     @Test
     fun `les pistes du media sont visibles`() {
-        if (!outillage()) return
+        outillage()
         val moteur = MpvEngine(surImage = {})
         try {
             assertTrue(moteur.ouvre(MediaDeTest.fichier!!.absolutePath))

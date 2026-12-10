@@ -8,6 +8,7 @@ import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 import kotlin.test.Test
 import kotlin.test.assertTrue
+import org.junit.Assume.assumeTrue
 
 /**
  * L'invariant qui a fait naître `LocalStreamProxy` : les en-têtes HTTP doivent
@@ -27,10 +28,9 @@ class MpvHeadersTest {
 
     @Test
     fun `les en-tetes atteignent playlist, variante et segment`() {
-        if (Libmpv.instance == null) {
-            println("[sonde mpv en-têtes] ignorée — libmpv introuvable sur cette machine")
-            return
-        }
+        // Ignoré (et visible comme tel) plutôt que réussi en silence : ce test
+        // verrouille un invariant, une machine sans libmpv ne le prouve pas.
+        assumeTrue("[sonde mpv en-têtes] ignorée : libmpv introuvable sur cette machine", Libmpv.instance != null)
 
         val recus = ConcurrentHashMap<String, Map<String, String>>()
         val segmentVu = CountDownLatch(1)

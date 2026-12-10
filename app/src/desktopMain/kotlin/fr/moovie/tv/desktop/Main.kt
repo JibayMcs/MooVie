@@ -69,6 +69,8 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.coroutines.withTimeoutOrNull
 import fr.moovie.tv.data.net.Connectivity
 import fr.moovie.tv.ui.offline.OfflineScreen
@@ -88,6 +90,45 @@ import androidx.compose.runtime.key
  * une image figée, ce qui est le seul état dont on ne peut rien conclure.
  */
 private const val CHAINAGE_MAX_MS = 20_000L
+
+/**
+ * Écritures à mener **avant** que la fenêtre ne se ferme, la position du
+ * lecteur pour l'heure. L'équivalent de bureau d'`AppExit` côté Android.
+ *
+ * Fermer la fenêtre défait la composition puis termine le processus : la
+ * sauvegarde que le lecteur lance dans son `onDispose` part sur des fils
+ * démons que personne n'attend, et elle n'aboutissait pas. Ici, on écrit
+ * pendant que le lecteur est encore monté et lisible, sur le fil de fermeture,
+ * et on attend la fin, avec un plafond : une fermeture ne doit jamais rester
+ * suspendue à un disque qui ne répond pas.
+ */
+internal object SortieApp {
+
+    /** Au-delà, on ferme quand même : perdre une position vaut mieux que bloquer. */
+    private const val PLAFOND_MS = 2_000L
+
+    private val sauvegardes = CopyOnWriteArrayList<suspend () -> Unit>()
+
+    /** Inscrit une écriture de sortie ; la fonction rendue la retire. */
+    fun avantSortie(action: suspend () -> Unit): () -> Unit {
+        sauvegardes += action
+        return { sauvegardes -= action }
+    }
+
+    /** Mène toutes les écritures inscrites, de façon synchrone et bornée. */
+    fun execute() {
+        val actions = sauvegardes.toList()
+        if (actions.isEmpty()) return
+        runBlocking {
+            withTimeoutOrNull(PLAFOND_MS) {
+                actions.forEach { action ->
+                    runCatching { action() }
+                        .onFailure { println("[sortie] sauvegarde en échec : $it") }
+                }
+            } ?: println("[sortie] sauvegardes interrompues après $PLAFOND_MS ms")
+        }
+    }
+}
 
 /**
  * Point d'entrée desktop : mêmes écrans que la TV (jvmCommon), navigation par
@@ -211,7 +252,12 @@ fun main() {
         }
 
         Window(
-            onCloseRequest = ::exitApplication,
+            onCloseRequest = {
+                // Avant de défaire la composition : le lecteur est encore là
+                // pour dire où il en est. Voir SortieApp.
+                SortieApp.execute()
+                exitApplication()
+            },
             title = "Moo-vie",
             // Sans icône explicite, Compose Desktop affiche celle de Kotlin
             // dans la barre des tâches et le gestionnaire de fenêtres.

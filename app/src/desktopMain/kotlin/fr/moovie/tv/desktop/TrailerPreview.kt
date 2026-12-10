@@ -7,8 +7,11 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.ContentScale
 import fr.moovie.tv.core.sources.model.PlayableStream
@@ -16,6 +19,8 @@ import fr.moovie.tv.desktop.mpv.MpvEngine
 import fr.moovie.tv.desktop.mpv.MpvPlayerController
 import fr.moovie.tv.desktop.mpv.MpvVideoSurface
 import fr.moovie.tv.ui.player.MooviePlayerController
+import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Aperçu de la bande-annonce dans le cadre du hero, sur desktop.
@@ -51,12 +56,26 @@ fun TrailerPreview(
         )
     }
 
+    // Le volume **courant**, pas celui du premier affichage : l'ouverture dure
+    // jusqu'à trente secondes, pendant lesquelles le bouton de coupure du cadre
+    // a pu servir. Appliquer la valeur capturée au départ rendait le son à un
+    // aperçu que l'utilisateur venait de couper.
+    val volumeCourant by rememberUpdatedState(volume)
+    val onControllerCourant by rememberUpdatedState(onController)
+    // Fil d'interface : la publication du contrôleur y est sérialisée avec
+    // `onDispose`, qui y tourne aussi.
+    val portee = rememberCoroutineScope()
+
     LaunchedEffect(moteur, volume) {
         moteur.regleVolume(volume.coerceIn(0f, 1f))
     }
 
     DisposableEffect(moteur) {
         val controleur = MpvPlayerController(moteur)
+        // Levé par `onDispose`. Sans lui, une ouverture qui aboutit après le
+        // démontage publiait son contrôleur **après** le `onController(null)`
+        // du démontage : la fiche gardait un contrôleur sur un moteur fermé.
+        val annule = AtomicBoolean(false)
         // googlevideo refuse toute requête qui ne demande pas un **morceau**
         // borné, et aucun lecteur n'en demande spontanément : mesuré, une
         // requête sans plage comme un `bytes=0-` rendent 403 sur une URL
@@ -80,20 +99,31 @@ fun TrailerPreview(
                 moteur.ouvre(relais.localUrl(stream.url), stream.headers)
             }
             println("[apercu bande-annonce] ouverture ${if (ouvert) "réussie" else "échouée"} : ${image ?: stream.url}")
-            if (ouvert) {
-                moteur.regleVolume(volume.coerceIn(0f, 1f))
-                onController(controleur)
+            if (ouvert && !annule.get()) {
+                // Tout de suite, sur ce fil : la lecture a déjà démarré, et un
+                // aperçu muet ne doit pas laisser passer le moindre son.
+                moteur.regleVolume(volumeCourant.coerceIn(0f, 1f))
+                portee.launch {
+                    // Revérifié ici, sur le fil d'interface : c'est là que
+                    // `onDispose` lève le drapeau, les deux ne peuvent donc
+                    // plus se croiser.
+                    if (annule.get()) return@launch
+                    moteur.regleVolume(volumeCourant.coerceIn(0f, 1f))
+                    onControllerCourant(controleur)
+                }
             }
         }, "moovie-apercu-ouverture").apply { isDaemon = true }
         ouverture.start()
 
         onDispose {
-            onController(null)
+            annule.set(true)
+            onControllerCourant(null)
             // La fermeture attend la fin des fils du moteur : pas sur le fil
-            // d'interface. Elle est sûre pendant qu'une ouverture est en vol —
-            // l'API mpv est une file de commandes.
+            // d'interface. Pas besoin d'attendre l'ouverture : `ferme()` la
+            // relâche si elle attend son média, patiente si elle configure
+            // encore mpv, et l'empêche de remonter une instance si elle n'a
+            // pas encore commencé.
             Thread({
-                runCatching { ouverture.join(FERMETURE_MS) }
                 moteur.ferme()
                 relais.shutdown()
             }, "moovie-apercu-fermeture").apply { isDaemon = true }.start()
@@ -101,22 +131,32 @@ fun TrailerPreview(
     }
 
     Box(modifier) {
-        // `frameTick` via key : la recomposition suit la production d'images —
-        // sans lui, Compose ne voit qu'un `ImageBitmap` qui change d'identité
-        // et redessine de façon erratique.
-        key(surface.frameTick) {
-            surface.image?.let {
-                Image(
-                    bitmap = it,
-                    contentDescription = null,
-                    // Recadré comme l'affiche qu'il remplace : des bandes noires
-                    // trahiraient une vidéo posée là au lieu d'un décor.
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.matchParentSize(),
-                )
-            }
-        }
+        ImageApercu(surface, Modifier.matchParentSize())
     }
 }
 
-private const val FERMETURE_MS = 2_000L
+/**
+ * La trame courante, dans sa propre portée de recomposition.
+ *
+ * Le contenu d'une `Box` est inline : lus directement dedans, `frameTick` et
+ * `image` rattachaient leur lecture à [TrailerPreview] tout entier, refait
+ * avec ses effets 25 à 60 fois par seconde. Ici, seule l'image se recompose.
+ */
+@Composable
+private fun ImageApercu(surface: MpvVideoSurface, modifier: Modifier) {
+    // `frameTick` via key : la recomposition suit la production d'images.
+    // Sans lui, Compose ne voit qu'un `ImageBitmap` qui change d'identité
+    // et redessine de façon erratique.
+    key(surface.frameTick) {
+        surface.image?.let {
+            Image(
+                bitmap = it,
+                contentDescription = null,
+                // Recadré comme l'affiche qu'il remplace : des bandes noires
+                // trahiraient une vidéo posée là au lieu d'un décor.
+                contentScale = ContentScale.Crop,
+                modifier = modifier,
+            )
+        }
+    }
+}
