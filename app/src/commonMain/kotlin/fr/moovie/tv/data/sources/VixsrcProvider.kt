@@ -27,7 +27,7 @@ import kotlinx.serialization.json.jsonPrimitive
  *
  * ### Pourquoi la langue n'est pas « fausse » ici
  *
- * Contrairement à wavewatch `mouve.php` (tout étiqueté VO), la langue vient des
+ * Contrairement à un agrégateur qui étiquette tout en VO, la langue vient des
  * pistes réellement déclarées par le master. Comme pour PurStream, une piste
  * n'est la **VO** que si elle est dans la langue originale TMDB du titre
  * ([MediaRef.originalLanguage]) : l'italien d'un film américain est un

@@ -32,6 +32,10 @@ object ProviderRegistry {
         NakiosProvider(ExtractorRegistry.gateway),
         FstreamProvider(ExtractorRegistry.gateway),
         AnimeSamaProvider(ExtractorRegistry.gateway),
+        // Dramas asiatiques en VOSTFR (ajouté le 09/12/2026) : la langue est lue
+        // dans l'adresse de chaque épisode, jamais devinée. Il ne s'interroge que
+        // pour une langue originale asiatique : aucune requête pour le reste.
+        VoirDramaProvider(ExtractorRegistry.gateway),
         // coflix avait été **retiré** le 24/08/2026, et pas parce qu'il était mal
         // écrit : coflix.trade s'est reconstruit sur coflix.esq, en WordPress,
         // derrière un compte et un Turnstile Cloudflare. Mesuré — `suggest.php`
@@ -53,6 +57,10 @@ object ProviderRegistry {
         // (il refuse ceux dont la date de sortie ne correspond pas à TMDB) mais
         // apporte des hébergeurs que personne d'autre ne sert.
         WiflixProvider(ExtractorRegistry.gateway),
+        // API d'embed francophone indexée par id IMDb (ajoutée le 09/12/2026) :
+        // VF par déclaration du site, fonds modeste (une centaine de séries). Après
+        // les catalogues éprouvés, faute de recul sur sa tenue dans le temps.
+        FrVideoSrcProvider(ExtractorRegistry.gateway),
         // vidapi **retiré le 01/12/2026**, définitivement : l'API
         // `streamdata.vaplayer.ru` ne rend plus `stream_urls` (19/11/2026) mais
         // des `cast_urls`, des liens `remoteconsultinggroup.site/...` que
@@ -66,9 +74,19 @@ object ProviderRegistry {
         // jeton ni Turnstile ; la VO y est la piste audio dans la langue
         // originale TMDB (PurStream et Nakios en servent aussi).
         VixsrcProvider(ExtractorRegistry.gateway),
-        // Dernier : Movix agrège trois routes publiques (cpasmal, liens
-        // communautaires, « Multi ») pour compléter les catalogues natifs, sans
-        // jamais passer devant eux.
-        MovixProvider(ExtractorRegistry.gateway),
+        // Essayés le 09/12/2026 depuis une connexion ordinaire, et **écartés** :
+        //  - cpasmal : recherche derrière un défi Cloudflare (403 « Just a
+        //    moment »), et chaque lecteur derrière un Turnstile. Contrôle
+        //    d'accès, non contourné.
+        //  - kisskh : catalogue ouvert, mais flux et sous-titres en 403 sans un
+        //    jeton `kkey` calculé par le script du site à partir de champs
+        //    d'empreinte du navigateur. Le fabriquer serait usurper un client.
+        //  - 1jour1film : répond de nouveau (plus de 403 à l'empreinte TLS), mais
+        //    ses lecteurs propres sont sur la plateforme Byse (preuve de travail,
+        //    voir AccessGatedExtractor) et le reste sont des agrégateurs d'embed
+        //    tiers indexés par id TMDB. Rien de jouable qui lui appartienne.
+        //  - darkiworld : fermé (redirection vers une page 410), et il exigeait
+        //    déjà un compte et un Turnstile.
+        //  - france.tv : flux sous DRM, hors de portée sans les casser.
     )
 }

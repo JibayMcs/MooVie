@@ -22,7 +22,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
 /**
- * Provider anime-sama (anime-sama.to) - port de API/Mainapi/routes animeSama.
+ * Provider anime-sama (anime-sama.to).
  * Renvoie des liens d'embed (ansembed, vidmoly, sibnet…) à résoudre ensuite.
  *
  * ### Flux de résolution (relevé sur le site le 12/11/2026)
@@ -388,7 +388,7 @@ class AnimeSamaProvider(private val http: HttpGateway) : SourceProvider {
          * La VF d'abord : c'est ce que l'application privilégie, et l'ordre
          * décide de ce qui est proposé en premier à qualité égale.
          *
-         * `vf1` et `vf2` viennent du portage de Movix, qui connaît neuf
+         * `vf1` et `vf2` viennent d'une première version, qui connaissait neuf
          * identifiants de langue. Ils rendent 404 sur tout ce qu'on a mesuré,
          * mais ils ne coûtent qu'un aller-retour sur un fichier de quelques
          * kilo-octets — et un doublage qui existe sous ce nom vaut mieux qu'une

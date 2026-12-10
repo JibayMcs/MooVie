@@ -136,4 +136,40 @@ class SwiftFlowProviderTest {
             .sourcesFor(MediaRef.Movie(1, "Inconnu"))
         assertTrue(links.isEmpty())
     }
+
+    /** Un film à trois entrées : français, anglais, et une valeur que personne ne sait nommer. */
+    private val multiJson = """
+        {"success":true,"data":{"tmdb_id":1,"sources":[
+          {"url":"https://cdn.example/f/a-vf.mp4","language":"vf","size":"1 GB"},
+          {"url":"https://cdn.example/f/a-en.mp4","language":"English","size":"1 GB"},
+          {"url":"https://cdn.example/f/a-multi.mp4","language":"MULTI","size":"1 GB"}]}}
+    """.trimIndent()
+
+    @Test
+    fun `l anglais d un titre d origine anglaise est la VO`() = runTest {
+        val links = SwiftFlowProvider(FakeGateway(multiJson))
+            .sourcesFor(MediaRef.Movie(1, "Factice", originalLanguage = "en"))
+        assertEquals(
+            listOf("VF", "VO", null),
+            links.map { it.language },
+        )
+    }
+
+    @Test
+    fun `l anglais d un titre francais n est pas la VO`() = runTest {
+        val links = SwiftFlowProvider(FakeGateway(multiJson))
+            .sourcesFor(MediaRef.Movie(1, "Factice", originalLanguage = "fr"))
+        assertEquals(listOf("VF", null, null), links.map { it.language })
+    }
+
+    @Test
+    fun `sans langue originale connue l anglais reste sans etiquette`() {
+        assertEquals(null, SwiftFlowProvider.languageOf("EN", null))
+        assertEquals("VO", SwiftFlowProvider.languageOf(" en ", "EN"))
+        assertEquals("VO", SwiftFlowProvider.languageOf("VO", "ja"))
+        assertEquals("VOSTFR", SwiftFlowProvider.languageOf("vost", "ja"))
+        assertEquals(null, SwiftFlowProvider.languageOf("", "en"))
+        assertEquals(null, SwiftFlowProvider.languageOf(null, "en"))
+        assertEquals(null, SwiftFlowProvider.languageOf("Unknown", "en"))
+    }
 }

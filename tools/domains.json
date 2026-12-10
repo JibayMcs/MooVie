@@ -6,10 +6,10 @@
     "fstream": ["https://french-stream.net", "https://fs26.lol"],
     "cinestream": ["https://cinestream.info"],
     "animesama": ["https://anime-sama.to"],
-    "wiflix": ["https://apis.wavewatch.surf"],
     "purstream": ["https://api.purstream.id"],
     "nakios": ["https://api.nakios.rent"],
     "coflix": ["https://coflix.esq"],
-    "movix": ["https://api.movix.men"]
+    "voirdrama": ["https://voirdrama.to"],
+    "frvideosrc": ["https://frvideosrc.co"]
   }
 }

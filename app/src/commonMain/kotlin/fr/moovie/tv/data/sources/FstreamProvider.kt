@@ -17,15 +17,15 @@ import kotlinx.serialization.json.jsonObject
 import com.fleeksoft.ksoup.Ksoup
 
 /**
- * Provider French-Stream — portage de API/Mainapi/routes/fstream.js.
+ * Provider French-Stream.
  *
  * Flux : recherche par titre (search.php, HTML) → meilleur résultat → id de page
  * → liste de lecteurs (film_api.php / episodes_p.php, JSON) → liens d'embed.
  *
- * ⚠️ fstream est derrière Cloudflare. Le backend d'origine s'appuie sur un cookie
- * `fsschal` + des proxies + un fallback CycleTLS (empreinte JA3). En natif on tente
- * le cookie statique ci-dessous ; si Cloudflare bloque, la recherche renverra du
- * HTML de vérification et donc zéro résultat. À traiter côté appelant.
+ * ⚠️ fstream est derrière Cloudflare. On envoie le cookie statique `fsschal`
+ * ci-dessous, rien de plus : si Cloudflare bloque, la recherche renvoie du HTML
+ * de vérification et donc zéro résultat. Aucun contournement (proxy, empreinte
+ * TLS imitée) n'est tenté, et il ne doit pas l'être.
  */
 class FstreamProvider(private val http: HttpGateway) : SourceProvider {
 
@@ -51,8 +51,8 @@ class FstreamProvider(private val http: HttpGateway) : SourceProvider {
         val page = searchBestMatch(media.title, media.year, season) ?: return@withContext emptyList()
         val pageId = extractPageId(page.link) ?: return@withContext emptyList()
         when (media) {
-            is MediaRef.Movie -> filmPlayers(pageId, page.link)
-            is MediaRef.Episode -> episodePlayers(pageId, page.link, media.episode)
+            is MediaRef.Movie -> filmPlayers(pageId, page.link, media.originalLanguage)
+            is MediaRef.Episode -> episodePlayers(pageId, page.link, media.episode, media.originalLanguage)
         }
     }
 
@@ -63,7 +63,7 @@ class FstreamProvider(private val http: HttpGateway) : SourceProvider {
     /**
      * Choisit le meilleur résultat pour un titre donné. On matche D'ABORD le titre
      * (le nom de base, année/saison retirées) : sans ça, chercher « Dune » et filtrer
-     * uniquement par année 2021 renvoyait « Dune Dreams (2021) » — un autre film.
+     * uniquement par année 2021 renvoyait « Dune Dreams (2021) » - un autre film.
      * On départage ensuite par saison (séries) puis par année.
      */
     private suspend fun searchBestMatch(title: String, year: String?, season: Int?): SearchResult? {
@@ -137,7 +137,7 @@ class FstreamProvider(private val http: HttpGateway) : SourceProvider {
 
     // --- Lecteurs film --------------------------------------------------------
 
-    private suspend fun filmPlayers(pageId: String, pageUrl: String): List<EmbedLink> {
+    private suspend fun filmPlayers(pageId: String, pageUrl: String, original: String?): List<EmbedLink> {
         val payload = http.fetch(
             HttpRequest(
                 url = "$baseCourante/engine/ajax/film_api.php?id=$pageId",
@@ -161,7 +161,7 @@ class FstreamProvider(private val http: HttpGateway) : SourceProvider {
                 links += EmbedLink(
                     url = url,
                     hoster = hoster,
-                    language = mapLanguage(version),
+                    language = mapLanguage(version, original),
                     // La clé de version distingue plusieurs copies d'un même
                     // hébergeur dans la même langue : sans elle, la liste affiche
                     // trois « Vidzy » indiscernables.
@@ -174,7 +174,7 @@ class FstreamProvider(private val http: HttpGateway) : SourceProvider {
 
     // --- Lecteurs épisode -----------------------------------------------------
 
-    private suspend fun episodePlayers(pageId: String, pageUrl: String, episode: Int): List<EmbedLink> {
+    private suspend fun episodePlayers(pageId: String, pageUrl: String, episode: Int, original: String?): List<EmbedLink> {
         val payload = http.fetch(
             HttpRequest(
                 url = "$baseCourante/engine/ajax/episodes_p.php?id=$pageId",
@@ -195,7 +195,7 @@ class FstreamProvider(private val http: HttpGateway) : SourceProvider {
                 val raw = (urlEl as? JsonPrimitive)?.content?.trim().orEmpty()
                 if (raw.isBlank()) continue
                 usableUrl(raw)?.let { url ->
-                    links += EmbedLink(url = url, hoster = hoster, language = mapLanguage(lang))
+                    links += EmbedLink(url = url, hoster = hoster, language = mapLanguage(lang, original))
                 }
             }
         }
@@ -212,7 +212,7 @@ class FstreamProvider(private val http: HttpGateway) : SourceProvider {
      * Certaines entrées ne sont pas des URL mais un identifiant nu. On les
      * écarte plutôt que de les développer.
      *
-     * L'ancienne version fabriquait `https://www.fembed.com/v/<id>` pour netu —
+     * L'ancienne version fabriquait `https://www.fembed.com/v/<id>` pour netu -
      * or **fembed a fermé en 2022** et l'hôte ne résout même plus. Chaque entrée
      * de ce type produisait donc un lien mort par construction : une ligne de
      * plus dans le panneau des sources, une résolution tentée pour rien, et un
@@ -226,26 +226,14 @@ class FstreamProvider(private val http: HttpGateway) : SourceProvider {
     private fun usableUrl(raw: String): String? =
         raw.takeIf { it.startsWith("http") && !UNSUPPORTED_HOST.containsMatchIn(it) }
 
-    private fun mapLanguage(version: String): String = when (version.lowercase()) {
-        // "default" sur French-Stream = version française du site.
-        "vf", "vff", "vfq", "premium", "default" -> "VF"
-        // `vostfr_hd` est du VOSTFR — un palier de qualité, pas une langue. Le
-        // ranger en VO gonflait la section VO de liens sous-titrés en français
-        // et vidait la section VOSTFR de sa meilleure copie.
-        "vostfr", "vostfr_hd" -> "VOSTFR"
-        "vo", "voeng" -> "VO"
-        else -> version.uppercase()
-    }
-
-
     companion object {
         /**
-         * Domaine courant — il **tourne**, et c'est la seule chose qui a tué ce
+         * Domaine courant - il **tourne**, et c'est la seule chose qui a tué ce
          * provider jusqu'ici.
          *
          * `.one` répond encore, mais en 301 vers `.net` : suffisant pour qu'un
          * navigateur ne voie rien, fatal pour nous. La recherche est un POST, et
-         * une redirection de POST se rejoue en GET — le formulaire est perdu en
+         * une redirection de POST se rejoue en GET - le formulaire est perdu en
          * route, la réponse arrive vide, et le provider rend zéro titre sans
          * qu'aucune erreur ne soit levée. Relevé du 23/09/2026 : sept titres sur
          * neuf perdus d'un coup, alors que le site marchait parfaitement au
@@ -256,6 +244,34 @@ class FstreamProvider(private val http: HttpGateway) : SourceProvider {
          * vérifier le domaine **avant** de soupçonner les sélecteurs.
          */
         const val BASE = "https://french-stream.net"
+
+        /**
+         * L'étiquette d'une clé de version, ou null si on ne sait pas la nommer.
+         *
+         * Relevé du 09/12/2026 sur quatre films : `default`, `vff`, `vfq`, toutes
+         * françaises ; les épisodes sont rangés sous `vf`, `vostfr` et `vo`.
+         *
+         * `voeng` (anglais) n'est la **VO** que d'un titre d'origine anglaise
+         * ([originalLanguage], code TMDB) : l'anglais d'un film français ou d'un
+         * animé est un doublage, et le ranger en VO empoisonnait le canal VO.
+         * Une clé inconnue donne null : la reprendre en majuscules inventait une
+         * langue (« VOENG », « MULTI »…) qu'aucun filtre ne sait servir.
+         */
+        internal fun mapLanguage(version: String, originalLanguage: String?): String? {
+            val original = originalLanguage?.trim()?.lowercase()?.take(2)?.takeIf { it.isNotEmpty() }
+            return when (version.lowercase()) {
+                // "default" sur French-Stream = version française du site.
+                "vf", "vff", "vfq", "premium", "default" -> "VF"
+                // `vostfr_hd` est du VOSTFR - un palier de qualité, pas une langue.
+                // Le ranger en VO gonflait la section VO de liens sous-titrés en
+                // français et vidait la section VOSTFR de sa meilleure copie.
+                "vostfr", "vostfr_hd" -> "VOSTFR"
+                // Le site dit lui-même « version originale ».
+                "vo" -> "VO"
+                "voeng" -> if (original == "en") "VO" else null
+                else -> null
+            }
+        }
         const val UA =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
         const val COOKIE = "fsschal=1; dle_skin=VFV25; dle_newpm=0"
@@ -264,7 +280,7 @@ class FstreamProvider(private val http: HttpGateway) : SourceProvider {
          * Libellé lisible de la clé de version, ou null quand elle n'apporte rien
          * de plus que la section de langue déjà affichée.
          *
-         * `vff` et `vfq` sont deux **doublages** distincts — France et Québec —
+         * `vff` et `vfq` sont deux **doublages** distincts - France et Québec -
          * que les spectateurs francophones différencient parfaitement. Les écraser
          * tous les deux en « VF » privait la liste de son seul repère : c'est ce
          * qui produisait trois boutons « Vidzy » impossibles à départager.
@@ -280,12 +296,12 @@ class FstreamProvider(private val http: HttpGateway) : SourceProvider {
         }
 
         /**
-         * Hébergeurs qu'on renonce à lire — donc qu'on cesse de proposer.
+         * Hébergeurs qu'on renonce à lire - donc qu'on cesse de proposer.
          *
          * Distinction volontaire avec « Ne répond pas » : ce libellé signale une
          * source qui **pourrait** marcher et qu'on n'a pas réussi à joindre cette
          * fois-ci. Ces deux-là ne peuvent pas marcher, jamais, faute
-         * d'extracteur — les afficher, c'est promettre une lecture qui n'aura
+         * d'extracteur - les afficher, c'est promettre une lecture qui n'aura
          * pas lieu. Même raison que l'abandon des identifiants nus plus haut.
          *
          * - **filemoon** ne sert plus de page lecteur mais une coquille SPA :

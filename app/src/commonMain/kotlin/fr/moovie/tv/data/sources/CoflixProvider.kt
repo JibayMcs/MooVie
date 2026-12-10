@@ -21,7 +21,8 @@ import kotlin.io.encoding.ExperimentalEncodingApi
  *
  * ## Chaîne
  *
- * 1. recherche WordPress `/?s=<titre>` : cartes `film/<slug>/` ou `serie/<slug>/` ;
+ * 1. recherche par l'API REST de WordPress (`/wp-json/wp/v2/search`), repli
+ *    sur la page HTML `/?s=<titre>` : cartes `film/<slug>/` ou `serie/<slug>/` ;
  * 2. fiche (film) ou `episode/<slug>-<S>x<E>/` : `cfServers = [{"embed_url":…}]`,
  *    un lecteur (`lecteurvideo.com/embed.php?id=…`) ;
  * 3. page lecteur : un `showVideo('<base64>')` par hébergeur, l'URL est le base64.
@@ -43,6 +44,17 @@ import kotlin.io.encoding.ExperimentalEncodingApi
  * - On ne garde que les hébergeurs que l'app sait résoudre : les autres
  *   (emmmmbed, waaw, veev…) seraient des liens morts dans le panneau.
  *
+ * ## Recherche : l'API d'abord, la page HTML en repli
+ *
+ * Depuis le 10/12/2026, la page `/?s=` répond par intermittence `429 Too Many
+ * Requests` (nginx) : la recherche rendait alors une liste vide et le catalogue
+ * paraissait mort une heure sur deux. L'API REST publique de WordPress
+ * (`/wp-json/wp/v2/search`) rend la même chose en JSON (1 à 4 Ko au lieu de
+ * 170) et ne connaît pas ce 429. Elle ne donne pas l'année : pour un film, la
+ * confirmation repose alors entièrement sur la fiche ([ficheConfirme], avec
+ * une carte « sans année »). Si l'API échoue ou ne trouve rien, on retombe sur
+ * la page HTML. Aucun contournement : ni en-tête usurpé, ni nouvelle tentative.
+ *
  * ## Langue : indice du site, NON vérifié à l'écoute
  *
  * Chaque serveur de la page lecteur est annoncé « French - … » et le site est
@@ -59,18 +71,29 @@ class CoflixProvider(private val http: HttpGateway) : SourceProvider {
     override suspend fun sourcesFor(media: MediaRef): List<EmbedLink> {
         val base = DomainBook.base(http, name, BASE)
         val movie = media is MediaRef.Movie
-        val search = fetch("$base/?s=${encode(media.title)}", base) ?: return emptyList()
-        val slug = findSlug(search, media.title, media.year, movie) ?: return emptyList()
-        val pageUrl = when (media) {
-            is MediaRef.Movie -> "$base/film/$slug/"
-            is MediaRef.Episode -> "$base/episode/$slug-${media.season}x${media.episode}/"
-        }
-        val page = fetch(pageUrl, base) ?: return emptyList()
-        val confirme = when (media) {
-            is MediaRef.Movie -> ficheConfirme(page, media, cardYear = anneeAffichee(search, slug))
-            is MediaRef.Episode -> episodeConfirme(page, media)
-        }
-        if (!confirme) return emptyList()
+        // 1. L'API REST : chaque titre exact est un candidat, sans année.
+        val api = fetch("$base/wp-json/wp/v2/search?search=${encode(media.title)}&per_page=20", base)
+        val candidats: List<Pair<String, String?>> =
+            api?.let { slugsFromApi(it, media.title, movie) }.orEmpty().map { it to null }
+                // 2. Repli : la page HTML, dont la carte peut porter l'année.
+                .ifEmpty {
+                    val search = fetch("$base/?s=${encode(media.title)}", base) ?: return emptyList()
+                    val slug = findSlug(search, media.title, media.year, movie) ?: return emptyList()
+                    listOf(slug to anneeAffichee(search, slug))
+                }
+        // Plusieurs homonymes exacts (remake) : la fiche tranche, le premier confirmé gagne.
+        val page = candidats.take(MAX_CANDIDATS).firstNotNullOfOrNull { (slug, cardYear) ->
+            val pageUrl = when (media) {
+                is MediaRef.Movie -> "$base/film/$slug/"
+                is MediaRef.Episode -> "$base/episode/$slug-${media.season}x${media.episode}/"
+            }
+            fetch(pageUrl, base)?.takeIf { page ->
+                when (media) {
+                    is MediaRef.Movie -> ficheConfirme(page, media, cardYear = cardYear)
+                    is MediaRef.Episode -> episodeConfirme(page, media)
+                }
+            }
+        } ?: return emptyList()
         val out = LinkedHashMap<String, EmbedLink>()
         for (player in playersOf(page)) {
             val html = fetch(player, base) ?: continue
@@ -84,6 +107,9 @@ class CoflixProvider(private val http: HttpGateway) : SourceProvider {
 
     companion object {
         const val BASE = "https://coflix.esq"
+
+        /** Homonymes exacts essayés au plus (chacun coûte le chargement d'une fiche). */
+        private const val MAX_CANDIDATS = 3
 
         // `[\s\S]` plutôt que `.` sous RegexOption.DOT_MATCHES_ALL, qui n'existe
         // que sur la JVM (voir PackedJs) : ces motifs franchissent des lignes.
@@ -104,6 +130,31 @@ class CoflixProvider(private val http: HttpGateway) : SourceProvider {
             "showVideo\\(\\s*['\"]([^'\"]+)['\"][^)]*\\)[^>]*>([\\s\\S]*?)</li>",
         )
         private val PARA = Regex("<p>\\s*([^<]*?)\\s*</p>")
+        private val API_URL = Regex("^https?://[^/]+/(film|serie)/([^/?#]+)/?$")
+        private val NUMERIC_ENTITY = Regex("&#(x[0-9a-fA-F]+|\\d+);")
+
+        /**
+         * Slugs des résultats de l'API REST (`/wp-json/wp/v2/search`) dont le
+         * type (`movies` / `series`) et le titre exact correspondent, dans
+         * l'ordre de l'API. Vide si le JSON est illisible ou si rien ne
+         * correspond : même règle que [findSlug], pas de rapprochement flou.
+         */
+        internal fun slugsFromApi(json: String, title: String, movie: Boolean): List<String> {
+            val wanted = normalize(title)
+            if (wanted.isEmpty()) return emptyList()
+            val arr = runCatching { Json.parseToJsonElement(json) as? JsonArray }.getOrNull() ?: return emptyList()
+            val subtype = if (movie) "movies" else "series"
+            val kind = if (movie) "film" else "serie"
+            return arr.mapNotNull { el ->
+                val o = el as? JsonObject ?: return@mapNotNull null
+                fun str(key: String) = (o[key] as? JsonPrimitive)?.takeIf { it.isString }?.content
+                if (str("subtype") != subtype) return@mapNotNull null
+                val t = str("title") ?: return@mapNotNull null
+                if (normalize(decodeEntities(t)) != wanted) return@mapNotNull null
+                val m = API_URL.find(str("url") ?: return@mapNotNull null) ?: return@mapNotNull null
+                m.groupValues[2].takeIf { m.groupValues[1] == kind }
+            }.distinct()
+        }
 
         /** Le slug de la carte dont le titre (et l'année, si affichée) est exactement le bon. */
         internal fun findSlug(html: String, title: String, year: String?, movie: Boolean): String? {
@@ -209,6 +260,13 @@ class CoflixProvider(private val http: HttpGateway) : SourceProvider {
         private fun decodeEntities(s: String): String = s
             .replace("&amp;", "&").replace("&#038;", "&").replace("&#039;", "'")
             .replace("&#8217;", "'").replace("&quot;", "\"").replace("&nbsp;", " ")
+            // Le reste des entités numériques (`&#8211;` dans « Dune &#8211; … ») :
+            // [normalize] écarte la ponctuation, encore faut-il ne pas garder « 8211 ».
+            .replace(NUMERIC_ENTITY) { m ->
+                val v = m.groupValues[1]
+                val code = if (v.startsWith("x")) v.drop(1).toIntOrNull(16) else v.toIntOrNull()
+                if (code != null && code in 1..0xFFFF) Char(code).toString() else " "
+            }
 
         private fun encode(s: String): String = buildString {
             for (b in s.encodeToByteArray()) {

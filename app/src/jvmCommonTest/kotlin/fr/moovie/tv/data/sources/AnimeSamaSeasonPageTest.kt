@@ -57,8 +57,8 @@ class AnimeSamaSeasonPageTest {
     private val catalogue = "$base/catalogue/naruto/"
     private val dossierVf = "${catalogue}saison1/vf/"
     private val dossierVostfr = "${catalogue}saison1/vostfr/"
-    // epsJeton de la page réelle du 12/11/2026.
-    private val jeton = "5280.1794582000.ad6a3a368239a810993af1da"
+    // epsJeton de la fixture, assaini le 09/12/2026 (valeur factice de même forme).
+    private val jeton = "5280.1794582000.fakefakefakefakefakefakefakefake"
 
     private val recherche = """
         <a href="$base/catalogue/naruto/" class="asn-search-result">
@@ -342,7 +342,7 @@ class AnimeSamaSeasonPageTest {
         assertTrue(AnimeSamaProvider.worthResolving(null))
         assertTrue(AnimeSamaProvider.worthResolving(emptyList()))
         assertTrue(AnimeSamaProvider.worthResolving(listOf("ansembed.net")))
-        assertTrue(AnimeSamaProvider.worthResolving(listOf("vidzy.org", "ansembed.net")))
-        assertTrue(!AnimeSamaProvider.worthResolving(listOf("vidzy.org")))
+        assertTrue(AnimeSamaProvider.worthResolving(listOf("waaw.to", "ansembed.net")))
+        assertTrue(!AnimeSamaProvider.worthResolving(listOf("waaw.to")))
     }
 }

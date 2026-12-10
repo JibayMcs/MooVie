@@ -20,8 +20,8 @@ import kotlin.concurrent.Volatile
  *
  * Le seul catalogue rencontré qui déclare lui-même la langue *et* l'hébergeur de
  * chaque lien ; tout le reste des sources demande de les deviner. Et une API ne
- * dérive pas comme du HTML — c'est ce qui a fini par tuer les scrapers portés
- * depuis Movix.
+ * dérive pas comme du HTML - c'est ce qui a fini par tuer les anciens scrapers
+ * de pages.
  *
  * Chaîne, trouvée en lisant le bundle JS du site (jamais en l'exécutant) :
  *

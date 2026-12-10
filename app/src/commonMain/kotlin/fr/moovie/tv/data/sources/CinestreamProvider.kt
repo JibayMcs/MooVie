@@ -13,12 +13,12 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 
 /**
- * Provider CineStream (cinestream.info) — port de API/Mainapi/routes/cinestream.js.
+ * Provider CineStream (cinestream.info).
  *
  * Le premier provider indexé par **ID TMDB** : cinestream réutilise les ID de
  * TMDB, on confirme donc le bon film sur l'identifiant et non sur une
  * ressemblance de titre. La confusion « Dune » / « Dune Dreams » devient
- * impossible — la recherche ne sert plus qu'à proposer des candidats.
+ * impossible - la recherche ne sert plus qu'à proposer des candidats.
  *
  * Flux (tout en GET, HTML public, aucun échange de cookie) :
  *   1. `/search?q={titre}`      → slugs `/film/{slug}` candidats
@@ -31,8 +31,8 @@ import kotlinx.coroutines.withContext
  * page revient sans son iframe (rendue côté client). C'est ce détail qui faisait
  * croire que le lien d'embed n'était pas récupérable sans exécuter du JS.
  *
- * Séries non couvertes : cinestream ne sert que des films (chez Movix les séries
- * passent par wiflix).
+ * Séries non couvertes : cinestream ne sert que des films (les séries passent
+ * par d'autres catalogues).
  */
 class CinestreamProvider(private val http: HttpGateway) : SourceProvider {
 
@@ -65,7 +65,7 @@ class CinestreamProvider(private val http: HttpGateway) : SourceProvider {
     private suspend fun findFilm(tmdbId: Int, title: String, year: String?): Film? {
         // `encodeURLParameter(spaceToPlus = true)` reproduit `URLEncoder.encode`
         // en application/x-www-form-urlencoded, où l'espace devient `+` et non
-        // `%20` — c'est la forme que ce moteur de recherche attend.
+        // `%20` - c'est la forme que ce moteur de recherche attend.
         val q = title.encodeURLParameter(spaceToPlus = true)
         val html = get("$baseCourante/search?q=$q") ?: return null
 
@@ -137,16 +137,37 @@ class CinestreamProvider(private val http: HttpGateway) : SourceProvider {
         private val TMDB_ID = Regex("""tmdbid\\?":(\d+)""")
         // Le `]` fermant est échappé : le moteur regex ICU d'Android rejette un
         // `]` isolé (PatternSyntaxException), là où le JVM desktop l'accepte.
-        // Même piège que dans PackedJs — invisible en test desktop.
+        // Même piège que dans PackedJs - invisible en test desktop.
         private val PLAYERS = Regex("""players\\?":(\[.*?\])""")
         private val PLAYER_NAME = Regex("""name\\?":\\?"([^"\\]+)""")
         private val IFRAME_SRC = Regex("""<iframe[^>]+src="([^"]+)"""", RegexOption.IGNORE_CASE)
 
         /**
-         * Un player dont le libellé commence par « vostfr » est VOSTFR, tout le
-         * reste est VF. Règle de cinestream, reprise telle quelle de Movix.
+         * Langue d'un player d'après son libellé, ou null.
+         *
+         * Le site range ses pistes sous-titrées dans des players nommés
+         * « vostfr N », et nomme tous les autres d'après leur hébergeur (« Voe »,
+         * « uqload »…) : un libellé d'hébergeur est donc sa version par défaut,
+         * la VF. Règle relevée sur les libellés du site, **qui n'a pas pu être
+         * revérifiée le 09/12/2026** : le domaine ne répond plus du tout
+         * (aucune connexion TCP), le catalogue rend zéro lien partout.
+         *
+         * Ce que le libellé dit explicitement l'emporte. Un « vo » ou un
+         * « english » n'est **pas** rangé en VF : on ne sait ni s'il est
+         * sous-titré, ni si l'anglais est bien la langue d'origine du film, donc
+         * null. Le ranger en VF par défaut posait de la VO dans le canal VF.
          */
-        fun languageOf(playerName: String): String =
-            if (playerName.trim().startsWith("vostfr", ignoreCase = true)) "VOSTFR" else "VF"
+        fun languageOf(playerName: String): String? {
+            val nom = playerName.trim().lowercase()
+            return when {
+                nom.startsWith("vostfr") || nom.startsWith("vost ") -> "VOSTFR"
+                nom.startsWith("vf") || nom.startsWith("truefrench") || nom.startsWith("french") -> "VF"
+                VO_EXPLICITE.containsMatchIn(nom) -> null
+                else -> "VF"
+            }
+        }
+
+        /** Libellé qui annonce une version originale ou une langue étrangère. */
+        private val VO_EXPLICITE = Regex("""^(?:vo\b|v\.o\.|english|eng\b|en\b|version originale)""")
     }
 }

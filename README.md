@@ -249,6 +249,8 @@ its place.
 
 Moo-vie stands on work done by others.
 
+Moo-vie was inspired by [MovixOpenSource](https://github.com/movixstream/MovixOpenSource).
+
 **Data & services**
 
 - **[TMDB](https://www.themoviedb.org)** - every title, synopsis, poster, backdrop,
