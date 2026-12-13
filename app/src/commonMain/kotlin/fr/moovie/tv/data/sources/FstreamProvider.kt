@@ -5,10 +5,11 @@ import fr.moovie.tv.core.sources.model.MediaRef
 import fr.moovie.tv.core.sources.port.HttpGateway
 import fr.moovie.tv.core.sources.port.HttpMethod
 import fr.moovie.tv.core.sources.port.HttpRequest
+import fr.moovie.tv.core.sources.port.HttpResponse
 import fr.moovie.tv.core.sources.port.SourceProvider
 import fr.moovie.tv.shared.dispatcherEs
 import fr.moovie.tv.shared.enNfd
-import kotlin.concurrent.Volatile
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -27,7 +28,15 @@ import com.fleeksoft.ksoup.Ksoup
  * de vérification et donc zéro résultat. Aucun contournement (proxy, empreinte
  * TLS imitée) n'est tenté, et il ne doit pas l'être.
  */
-class FstreamProvider(private val http: HttpGateway) : SourceProvider {
+class FstreamProvider(
+    private val http: HttpGateway,
+    /**
+     * Attente avant la reprise d'une requête passagère. Injectable pour que les
+     * tests ne dorment pas pour de vrai : sur la JVM, [dispatcherEs] est
+     * `Dispatchers.IO`, et le temps virtuel de `runTest` ne le couvre pas.
+     */
+    private val attente: suspend (Long) -> Unit = { delay(it) },
+) : SourceProvider {
 
     override val name = "fstream"
 
@@ -37,22 +46,23 @@ class FstreamProvider(private val http: HttpGateway) : SourceProvider {
     // MediaRef ne lui sert à rien, il travaille sur le titre.
 
     /**
-     * Le domaine servi. [BASE] tant que l'annuaire ne dit rien d'autre.
-     *
-     * Résolu à chaque entrée plutôt que figé à la construction : le provider
-     * vit aussi longtemps que l'application, et un domaine corrigé en cours de
-     * route doit s'appliquer sans redémarrage.
+     * Un appel = un domaine. L'annuaire est lu à chaque entrée, donc un domaine
+     * corrigé en cours de route s'applique sans redémarrage, et le domaine
+     * retenu par la recherche (secours compris) est transmis tel quel aux
+     * lecteurs de **ce** même appel : aucun champ partagé n'est muté pendant le
+     * flux, deux appels concurrents ne peuvent pas mélanger leurs domaines.
      */
-    @Volatile private var baseCourante = BASE
-
     override suspend fun sourcesFor(media: MediaRef): List<EmbedLink> = withContext(dispatcherEs) {
-        baseCourante = DomainBook.base(http, name, BASE)
+        // Le premier domaine de l'annuaire est le principal ; le suivant, s'il
+        // existe, sert de secours à la recherche seulement (voir [search]).
+        val domaines = DomainBook.bases(http, name, listOf(BASE))
         val season = (media as? MediaRef.Episode)?.season
-        val page = searchBestMatch(media.title, media.year, season) ?: return@withContext emptyList()
+        val (base, page) = searchBestMatch(media.title, media.year, season, domaines.first(), domaines.drop(1))
+            ?: return@withContext emptyList()
         val pageId = extractPageId(page.link) ?: return@withContext emptyList()
         when (media) {
-            is MediaRef.Movie -> filmPlayers(pageId, page.link, media.originalLanguage)
-            is MediaRef.Episode -> episodePlayers(pageId, page.link, media.episode, media.originalLanguage)
+            is MediaRef.Movie -> filmPlayers(base, pageId, page.link, media.originalLanguage)
+            is MediaRef.Episode -> episodePlayers(base, pageId, page.link, media.episode, media.originalLanguage)
         }
     }
 
@@ -61,13 +71,21 @@ class FstreamProvider(private val http: HttpGateway) : SourceProvider {
     private data class SearchResult(val title: String, val link: String, val year: String?, val season: Int?)
 
     /**
-     * Choisit le meilleur résultat pour un titre donné. On matche D'ABORD le titre
+     * Choisit le meilleur résultat pour un titre donné, et le domaine qui l'a
+     * servi (le secours, si la recherche y a basculé). On matche D'ABORD le titre
      * (le nom de base, année/saison retirées) : sans ça, chercher « Dune » et filtrer
      * uniquement par année 2021 renvoyait « Dune Dreams (2021) » - un autre film.
      * On départage ensuite par saison (séries) puis par année.
      */
-    private suspend fun searchBestMatch(title: String, year: String?, season: Int?): SearchResult? {
-        val results = search(title)
+    private suspend fun searchBestMatch(
+        title: String,
+        year: String?,
+        season: Int?,
+        base: String,
+        secours: List<String>,
+    ): Pair<String, SearchResult>? {
+        val recherche = search(title, base, secours)
+        val results = recherche.resultats
         if (results.isEmpty()) return null
         val target = normalizeTitle(title)
         // 1) titres dont le nom de base correspond exactement. Sans titre exact,
@@ -84,7 +102,8 @@ class FstreamProvider(private val http: HttpGateway) : SourceProvider {
         val pool2 = if (season != null) pool.filter { it.season == null || it.season == season } else pool
         if (pool2.isEmpty()) return null
         // 3) préférence à l'année, sinon premier.
-        return year?.let { y -> pool2.firstOrNull { it.year == y } } ?: pool2.first()
+        val choisi = year?.let { y -> pool2.firstOrNull { it.year == y } } ?: pool2.first()
+        return recherche.base to choisi
     }
 
     /** Nom de base d'un titre de résultat : retire « (2021) » et « - Saison N ». */
@@ -111,17 +130,101 @@ class FstreamProvider(private val http: HttpGateway) : SourceProvider {
             .replace(Regex("""[^a-z0-9]+"""), " ")
             .trim()
 
-    private suspend fun search(query: String): List<SearchResult> {
-        val html = http.fetch(
-            HttpRequest(
-                url = "$baseCourante/engine/ajax/search.php",
-                method = HttpMethod.POST,
-                form = mapOf("query" to query, "page" to "1"),
-                headers = baseHeaders() + ("X-Requested-With" to "XMLHttpRequest"),
-            ),
-        )?.takeIf { it.isSuccessful }?.body ?: return emptyList()
+    /**
+     * Issue d'une requête : la réponse réussie, une panne passagère (500, 502,
+     * 504 ou pas de réponse du tout) seule éligible au domaine de secours, une
+     * limitation de débit (429) ou un 503 (qui peut être un défi anti-bot, pas
+     * une surcharge) qui restent sur le même domaine, ou un refus définitif.
+     */
+    private sealed interface Issue {
+        data class Succes(val reponse: HttpResponse) : Issue
+        data object Passagere : Issue
+        data object Limitee : Issue
+        data object Suspecte : Issue
+        data object Definitive : Issue
+    }
 
-        val doc = Ksoup.parse(html)
+    private fun passagere(reponse: HttpResponse?): Boolean =
+        reponse == null || reponse.status == 429 || reponse.status in 500..599
+
+    /**
+     * Délai avant la reprise : l'en-tête `Retry-After` s'il est un nombre de
+     * secondes, borné à [1 s, 5 s] ; sinon [DELAI_REPRISE_MS]. La date HTTP n'est
+     * pas lue : au-delà de quelques secondes, la reprise ne vaut plus rien.
+     */
+    private fun delaiReprise(reponse: HttpResponse?): Long {
+        val secondes = reponse?.header("Retry-After")?.trim()?.toLongOrNull()
+            ?: return DELAI_REPRISE_MS
+        return secondes.coerceIn(1L, DELAI_REPRISE_MAX_S) * 1000
+    }
+
+    /**
+     * Une requête, et **une seule** reprise si la panne est passagère. Un 403 ou
+     * tout autre statut ne déclenche aucune reprise : relancer un refus ne fait
+     * qu'aggraver le blocage.
+     *
+     * Un 429 se reprend une fois sur **le même domaine**, après le délai demandé
+     * (borné). S'il revient encore, c'est une [Issue.Limitee] : une limitation de
+     * débit se subit, elle n'ouvre pas le secours. Un 503 se reprend de même une
+     * fois, mais reste une [Issue.Suspecte] : il peut répondre à un défi
+     * anti-bot, et changer de domaine reviendrait à le contourner.
+     */
+    private suspend fun envoyer(requete: HttpRequest): Issue {
+        val premiere = http.fetch(requete)
+        if (premiere?.isSuccessful == true) return Issue.Succes(premiere)
+        if (!passagere(premiere)) return Issue.Definitive
+        attente(delaiReprise(premiere))
+        val reprise = http.fetch(requete)
+        return when {
+            reprise?.isSuccessful == true -> Issue.Succes(reprise)
+            premiere?.status == 429 || reprise?.status == 429 -> Issue.Limitee
+            premiere?.status == 503 || reprise?.status == 503 -> Issue.Suspecte
+            passagere(reprise) -> Issue.Passagere
+            else -> Issue.Definitive
+        }
+    }
+
+    /** Corps de la réponse, ou null si la requête n'a pas abouti (après reprise éventuelle). */
+    private suspend fun corps(requete: HttpRequest): String? =
+        (envoyer(requete) as? Issue.Succes)?.reponse?.body
+
+    private fun requeteRecherche(base: String, query: String) = HttpRequest(
+        url = "$base/engine/ajax/search.php",
+        method = HttpMethod.POST,
+        form = mapOf("query" to query, "page" to "1"),
+        headers = baseHeaders() + ("X-Requested-With" to "XMLHttpRequest"),
+    )
+
+    /** Résultat de recherche : les titres trouvés, et le domaine qui les a servis. */
+    private data class Recherche(val base: String, val resultats: List<SearchResult>)
+
+    /**
+     * Recherche sur [base] (avec sa reprise). Le secours, le premier domaine
+     * différent de [base] dans l'annuaire, n'est interrogé qu'après une panne
+     * **500/502/504 ou réseau** qui persiste, en une seule requête. Il n'est retenu que
+     * s'il répond avec succès : sinon le résultat est vide et [base] reste celui
+     * de l'appel.
+     *
+     * Ni un 429 (limitation de débit : changer de domaine reviendrait à la
+     * contourner), ni un 503 (possible défi anti-bot), ni un 403 (refus du site) ne basculent. Le secours ne sert
+     * qu'à une panne de surcharge, pas à passer un contrôle d'accès.
+     */
+    private suspend fun search(query: String, base: String, secours: List<String>): Recherche {
+        val html = when (val issue = envoyer(requeteRecherche(base, query))) {
+            is Issue.Succes -> issue.reponse.body
+            Issue.Definitive, Issue.Limitee, Issue.Suspecte -> return Recherche(base, emptyList())
+            Issue.Passagere -> {
+                val alt = secours.firstOrNull { it != base } ?: return Recherche(base, emptyList())
+                val reponse = http.fetch(requeteRecherche(alt, query))
+                if (reponse == null || !reponse.isSuccessful) return Recherche(base, emptyList())
+                return Recherche(alt, analyser(reponse.body))
+            }
+        }
+        return Recherche(base, analyser(html))
+    }
+
+    private fun analyser(html: String?): List<SearchResult> {
+        val doc = Ksoup.parse(html.orEmpty())
         return doc.select("div.search-item").mapNotNull { el ->
             val t = el.selectFirst(".search-title")?.text()?.trim() ?: return@mapNotNull null
             val onclick = el.selectFirst("[onclick]")?.attr("onclick").orEmpty()
@@ -137,16 +240,16 @@ class FstreamProvider(private val http: HttpGateway) : SourceProvider {
 
     // --- Lecteurs film --------------------------------------------------------
 
-    private suspend fun filmPlayers(pageId: String, pageUrl: String, original: String?): List<EmbedLink> {
-        val payload = http.fetch(
+    private suspend fun filmPlayers(base: String, pageId: String, pageUrl: String, original: String?): List<EmbedLink> {
+        val payload = corps(
             HttpRequest(
-                url = "$baseCourante/engine/ajax/film_api.php?id=$pageId",
+                url = "$base/engine/ajax/film_api.php?id=$pageId",
                 headers = baseHeaders() + mapOf(
                     "Referer" to pageUrl,
                     "Accept" to "application/json, text/plain, */*",
                 ),
             ),
-        )?.takeIf { it.isSuccessful }?.body ?: return emptyList()
+        ) ?: return emptyList()
 
         val root = runCatching { json.parseToJsonElement(payload).jsonObject }.getOrNull() ?: return emptyList()
         val players = root["players"]?.let { it as? JsonObject } ?: return emptyList()
@@ -174,16 +277,22 @@ class FstreamProvider(private val http: HttpGateway) : SourceProvider {
 
     // --- Lecteurs épisode -----------------------------------------------------
 
-    private suspend fun episodePlayers(pageId: String, pageUrl: String, episode: Int, original: String?): List<EmbedLink> {
-        val payload = http.fetch(
+    private suspend fun episodePlayers(
+        base: String,
+        pageId: String,
+        pageUrl: String,
+        episode: Int,
+        original: String?,
+    ): List<EmbedLink> {
+        val payload = corps(
             HttpRequest(
-                url = "$baseCourante/engine/ajax/episodes_p.php?id=$pageId",
+                url = "$base/engine/ajax/episodes_p.php?id=$pageId",
                 headers = baseHeaders() + mapOf(
                     "Referer" to pageUrl,
                     "Accept" to "application/json, text/plain, */*",
                 ),
             ),
-        )?.takeIf { it.isSuccessful }?.body ?: return emptyList()
+        ) ?: return emptyList()
 
         val root = runCatching { json.parseToJsonElement(payload).jsonObject }.getOrNull() ?: return emptyList()
         val links = mutableListOf<EmbedLink>()
@@ -272,6 +381,12 @@ class FstreamProvider(private val http: HttpGateway) : SourceProvider {
                 else -> null
             }
         }
+        /** Attente par défaut avant la reprise d'une panne passagère (sans `Retry-After` exploitable). */
+        private const val DELAI_REPRISE_MS = 1_500L
+
+        /** Plafond d'un `Retry-After` : au-delà, la valeur est plafonnée à 5 s et la reprise a lieu quand même. */
+        private const val DELAI_REPRISE_MAX_S = 5L
+
         const val UA =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
         const val COOKIE = "fsschal=1; dle_skin=VFV25; dle_newpm=0"
