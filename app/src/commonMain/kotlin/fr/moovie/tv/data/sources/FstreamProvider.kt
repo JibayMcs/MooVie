@@ -12,8 +12,11 @@ import fr.moovie.tv.shared.enNfd
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 import com.fleeksoft.ksoup.Ksoup
 
@@ -225,16 +228,47 @@ class FstreamProvider(
 
     private fun analyser(html: String?): List<SearchResult> {
         val doc = Ksoup.parse(html.orEmpty())
-        return doc.select("div.search-item").mapNotNull { el ->
-            val t = el.selectFirst(".search-title")?.text()?.trim() ?: return@mapNotNull null
+        return doc.select("div.search-item").flatMap { el ->
+            val t = el.selectFirst(".search-title")?.text()?.trim() ?: return@flatMap emptyList()
+            // Série groupée : une seule entrée, sans lien, les saisons sont dans
+            // `data-seasons`. Un attribut présent mais illisible ne tombe pas sur
+            // le chemin classique : l'item est simplement ignoré.
+            if (el.hasAttr("data-seasons")) return@flatMap saisonsGroupees(el.attr("data-seasons"), t)
             val onclick = el.selectFirst("[onclick]")?.attr("onclick").orEmpty()
             val link = LOCATION_HREF.find(onclick)?.groupValues?.get(1)
                 ?: el.selectFirst("a[href]")?.absUrl("href")
-                ?: return@mapNotNull null
+                ?: return@flatMap emptyList()
             val yr = YEAR_PAREN.find(t)?.groupValues?.get(1)
                 ?: YEAR_URL.find(link)?.groupValues?.get(1)
             val se = SEASON.find(t)?.groupValues?.get(1)?.toIntOrNull()
-            SearchResult(t, link, yr, se)
+            listOf(SearchResult(t, link, yr, se))
+        }
+    }
+
+    /**
+     * Une entrée par saison d'une série groupée, lue dans `data-seasons` :
+     * `[{"n":1,"l":"/<id>-<slug>.html","p":"…"}, …]`.
+     *
+     * Ksoup a déjà décodé les entités HTML (`&quot;`) ; `\/` est un échappement
+     * JSON valide. Le lien est gardé tel quel, comme celui des items classiques
+     * (relatif au site), et [extractPageId] en tire l'identifiant de la page de
+     * la saison. Le titre perd son suffixe « - série » pour que [baseTitle]
+     * donne le nom de base. Un JSON malformé, une saison sans numéro ou sans
+     * lien reconnaissable est ignoré : rien ne doit planter sur un format qui
+     * peut changer.
+     */
+    private fun saisonsGroupees(brut: String, titre: String): List<SearchResult> {
+        val tableau = runCatching { json.parseToJsonElement(brut) as? JsonArray }.getOrNull()
+            ?: return emptyList()
+        val propre = SUFFIXE_SERIE.replace(titre, "")
+        val yr = YEAR_PAREN.find(propre)?.groupValues?.get(1)
+        return tableau.mapNotNull { element ->
+            val saison = element as? JsonObject ?: return@mapNotNull null
+            val numero = (saison["n"] as? JsonPrimitive)?.intOrNull
+                ?.takeIf { it > 0 } ?: return@mapNotNull null
+            val lien = (saison["l"] as? JsonPrimitive)?.contentOrNull
+                ?.takeIf { PAGE_ID.containsMatchIn(it) } ?: return@mapNotNull null
+            SearchResult(propre, lien, yr, numero)
         }
     }
 
@@ -438,6 +472,8 @@ class FstreamProvider(
         private val YEAR_URL = Regex("""-(\d{4})\.html""")
         private val SEASON = Regex("""Saison\s+(\d+)""", RegexOption.IGNORE_CASE)
         private val SEASON_SUFFIX = Regex("""\s*-\s*Saison\s+\d+.*$""", RegexOption.IGNORE_CASE)
+        /** Suffixe « - série » d'une entrée groupée, retiré avant le calcul du nom de base. */
+        private val SUFFIXE_SERIE = Regex("""\s*-\s*s[ée]rie\s*$""", RegexOption.IGNORE_CASE)
         private val PAGE_ID = Regex("""/(\d+)-[^/]+\.html""")
     }
 }
