@@ -423,7 +423,13 @@ class FstreamProvider(
 
         const val UA =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-        const val COOKIE = "fsschal=1; dle_skin=VFV25; dle_newpm=0"
+        /**
+         * Valeur posée par la page de vérification du site, qui change de temps en temps.
+         *
+         * Symptôme quand elle change : film_api.php et episodes_p.php répondent une page
+         * « Verification... » (HTML) au lieu du JSON, et le catalogue ne rend plus aucun lien.
+         */
+        const val COOKIE = "fsschal=k7x2m9q4v3b8; dle_skin=VFV25; dle_newpm=0"
 
         /**
          * Libellé lisible de la clé de version, ou null quand elle n'apporte rien
