@@ -3,8 +3,11 @@ package fr.moovie.tv.data.sources
 import fr.moovie.tv.core.sources.model.EmbedLink
 import fr.moovie.tv.core.sources.model.PlayableStream
 import fr.moovie.tv.core.sources.port.HttpGateway
+import fr.moovie.tv.core.sources.port.HttpRequest
+import fr.moovie.tv.core.sources.port.HttpResponse
 import fr.moovie.tv.core.sources.port.SourceExtractor
 import fr.moovie.tv.core.sources.usecase.StreamResolution
+import kotlin.concurrent.Volatile
 
 /**
  * Passerelle réseau des extracteurs, fournie par la plateforme.
@@ -20,6 +23,20 @@ import fr.moovie.tv.core.sources.usecase.StreamResolution
 expect val passerelleSources: HttpGateway
 
 /**
+ * Passerelle que reçoivent les extracteurs : elle relaie vers [suivante] à chaque appel.
+ *
+ * Les extracteurs la reçoivent à la construction du registre, donc une sonde de
+ * diagnostic ne peut pas en changer autrement que par ce relais. Dans l'application,
+ * [suivante] reste [passerelleSources] : le relais est transparent.
+ */
+internal object PasserelleExtracteurs : HttpGateway {
+    @Volatile
+    internal var suivante: HttpGateway = passerelleSources
+
+    override suspend fun fetch(request: HttpRequest): HttpResponse? = suivante.fetch(request)
+}
+
+/**
  * Câblage des adaptateurs concrets.
  *
  * Ce registre ne décide pas *comment* on résout : cette politique (par domaine,
@@ -28,8 +45,8 @@ expect val passerelleSources: HttpGateway
  */
 object ExtractorRegistry {
 
-    /** Seule porte de sortie réseau des extracteurs. */
-    val gateway: HttpGateway get() = passerelleSources
+    /** Seule porte de sortie réseau des extracteurs (relais transparent vers [passerelleSources]). */
+    val gateway: HttpGateway get() = PasserelleExtracteurs
 
     private val voe = VoeExtractor(gateway)
     private val packed = PackedM3u8Extractor(gateway)
