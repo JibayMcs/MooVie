@@ -26,7 +26,12 @@ import kotlin.test.Test
  *
  * Verdict par lien : `claimed` (domaine revendiqué, flux obtenu), `sniffed`
  * (aucun domaine revendiqué mais le reniflage générique réussit), `none`
- * (aucun extracteur), `failed` (extracteur revendiqué qui échoue).
+ * (aucun extracteur), `failed` (extracteur revendiqué qui échoue), `challenged`
+ * (extracteur revendiqué qui échoue, et une réponse reçue pendant la résolution est
+ * un défi Cloudflare : un contrôle d'accès, compté à part pour ne pas le lire comme
+ * une panne), `deleted` (extracteur revendiqué qui échoue, et l'hôte a rendu une page
+ * « fichier supprimé » : le lien est mort chez l'hébergeur, compté à part, rien à
+ * corriger). Une seule résolution par lien : aucune requête ajoutée pour ce verdict.
  *
  *     ./gradlew :app:desktopTest --tests '*HosterUrlsProbeTest*' -Dmoovie.probe=1 \
  *         -Dmoovie.stream=/chemin/urls.txt
@@ -45,15 +50,17 @@ class HosterUrlsProbeTest {
     private fun hote(url: String): String =
         url.substringAfter("://").substringBefore('/').substringBefore(':').lowercase().removePrefix("www.")
 
-    private suspend fun verdict(url: String): String {
-        val lien = EmbedLink(url = url, hoster = hote(url))
-        val flux = withTimeoutOrNull(30_000) { runCatching { ExtractorRegistry.resolve(lien) } }
-        return if (!ExtractorRegistry.canResolve(url)) {
-            if (flux?.getOrNull() != null) "sniffed" else "none"
-        } else {
-            if (flux?.getOrNull() != null) "claimed" else "failed"
-        }
-    }
+    /**
+     * Le verdict d'un lien, à partir d'**une seule** résolution. Un lien revendiqué
+     * sans flux est `challenged` si une réponse du même hôte (ou domaine) que le lien, reçue pendant cette résolution, est un
+     * défi Cloudflare (contrôle d'accès, [CloudflareChallenge]), `failed` sinon.
+     *
+     * Aucune requête n'est ajoutée : la résolution tourne sous un enregistreur
+     * ([resoudreEnregistree]), qui compte les réponses que les extracteurs reçoivent
+     * de toute façon. Rien n'est retenté, rien n'est contourné.
+     */
+    private suspend fun verdict(url: String): String =
+        verdictLien(EmbedLink(url = url, hoster = hote(url)), passerelleSources)
 
     /**
      * Ce que le lecteur obtiendrait pour ce lien : le flux résolu et son verdict
@@ -79,6 +86,8 @@ class HosterUrlsProbeTest {
                     "claimed" -> "✅ revendiqué"
                     "sniffed" -> "~ reniflé"
                     "none" -> "∅ aucun extracteur"
+                    "challenged" -> "🔒 défi Cloudflare"
+                    "deleted" -> "🗑 fichier supprimé"
                     else -> "⛔ échec"
                 }
                 println("%-26s %-22s %s".format(hote(url), v, url.take(80)))
@@ -106,11 +115,13 @@ class HosterUrlsProbeTest {
             urls.map { u -> async { u to slots.withPermit { verdict(u) } } }.awaitAll()
         }
         val parHote = verdicts.groupBy { hote(it.first) }.toSortedMap()
+        // Le défi n'est jamais compté parmi les échecs : c'est un contrôle d'accès, pas une panne.
         println("\n════════ COUVERTURE DES HÉBERGEURS DES CATALOGUES (${urls.size} liens) ════════")
         parHote.forEach { (h, v) ->
             val c = v.groupingBy { it.second }.eachCount()
-            println("%-26s revendiqué=%d reniflé=%d aucun=%d échec=%d".format(
-                h, c["claimed"] ?: 0, c["sniffed"] ?: 0, c["none"] ?: 0, c["failed"] ?: 0))
+            println("%-26s revendiqué=%d reniflé=%d aucun=%d échec=%d défi=%d supprimé=%d".format(
+                h, c["claimed"] ?: 0, c["sniffed"] ?: 0, c["none"] ?: 0, c["failed"] ?: 0, c["challenged"] ?: 0,
+                c["deleted"] ?: 0))
         }
         ProbeReport.ecris("hostercoverage", buildString {
             append("{\n  \"generatedAt\": ${ProbeReport.texte(java.time.Instant.now().toString())},\n")
@@ -120,7 +131,11 @@ class HosterUrlsProbeTest {
                 val c = v.groupingBy { it.second }.eachCount()
                 append("    {\"name\": ${ProbeReport.texte(h)}, \"links\": ${v.size}, ")
                 append("\"claimed\": ${c["claimed"] ?: 0}, \"sniffed\": ${c["sniffed"] ?: 0}, ")
-                append("\"none\": ${c["none"] ?: 0}, \"failed\": ${c["failed"] ?: 0}}")
+                append("\"none\": ${c["none"] ?: 0}, \"failed\": ${c["failed"] ?: 0}, ")
+                // Défi Cloudflare (contrôle d'accès), compté à part : `failed` ne contient que les vraies erreurs.
+                append("\"challenged\": ${c["challenged"] ?: 0}, ")
+                // Fichier supprimé chez l'hébergeur : lien mort, compté à part. Toujours présent, 0 par défaut.
+                append("\"deleted\": ${c["deleted"] ?: 0}}")
                 append(if (i < lignes.lastIndex) ",\n" else "\n")
             }
             append("  ]\n}\n")

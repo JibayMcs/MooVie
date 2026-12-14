@@ -150,6 +150,27 @@ for one that is now refused by an access control (no red, no fix needed), and
 `de retour` (back) for a comeback. A hoster that was never readable never flips,
 so it never alerts (see *Hoster states* below).
 
+A **Cloudflare challenge** (`403` or `503` with `cf-mitigated: challenge`, or the
+« Just a moment… » interstitial) is an access control, not an outage. The probes
+read it in the responses the link's resolution already received, with no extra
+request, and never retry it nor try to get past it. As soon as the link's domain
+returned any HTTP response during the resolution (2xx, 3xx, 4xx, 5xx or a
+challenge), the page is classified from it, even if other requests to that domain
+timed out. The hoster probe makes one longer request (35 s) to a page only when its
+domain returned no HTTP response at all (only timeouts or network errors, or no
+request reached it), to see a slow Cloudflare `522`. A
+hoster or a coverage entry whose failures are **all** challenges is `protégé`: it
+never flips to `tombé` and never alerts. For a coverage entry, *all* means every
+unread link: no real failure (`failed`) **and** no link served without an
+extractor (`none`), which is a genuine "not read" and keeps the entry counted and
+flipping. A mix of challenges and real errors counts only the real errors. Old
+readings without the `challenged` field behave as before.
+
+A **catalogue** that falls under a challenge is different: it **still alerts**,
+because for the user it is a real drop (one source fewer on every title). Only the
+action changes: `contrôle d'accès, protégé, pas de contournement, pas de release`
+(see the action table below). No release, and never a bypass.
+
 Two more measures follow the same rules (no alert on the first reading, a missing
 name is ignored, a change of shape suspends that measure only, and a reading
 without the key neither alerts nor erases the reference, exactly like `domains`):
@@ -172,7 +193,7 @@ serve several catalogues.
 
 ## Hoster states
 
-Every hoster of the latest reading is classified into one of five states. The
+Every hoster of the latest reading is classified into one of six states. The
 classification is computed once, in `diagnose.js` (`classeHebergeurs`), and the
 page and the MCP tool both show that result.
 
@@ -181,10 +202,12 @@ page and the MCP tool both show that result.
 | `vivant` | at least one link is playable in this reading | green |
 | `tombe` | **supported**, readable in an earlier reading of the history, not in this one | **red** |
 | `en_panne` | **supported**, never readable in the history | **red** |
+| `supprime` | every unplayable page is a "file not found" page from the hoster (`deleted`, plus any challenges): dead links on the catalogue side, nothing to fix, no app release | grey, listed after the live ones |
 | `protege` | refused **on purpose** by an access control, documented by an `AccessGatedExtractor` | grey, folded |
 | `non_pris_en_charge` | no extractor in the code, and none claims its links | grey, folded |
 
-Only `tombe` and `en_panne` are failures. The two grey states are folded at the
+Only `tombe` and `en_panne` are failures. `supprime` is grey but stays in the
+main list, after the live hosters. The two other grey states are folded at the
 bottom of the page, sorted by **links served** during the reading, so the hosters
 that serve the most links (the best candidates for the next extractor) come first.
 
@@ -218,14 +241,17 @@ texts are in French, as the dashboard's audience is French.
 |---|---|---|
 | Catalogue down, **all** its domains `dead` | `domaine mort`: find the new domain, update `tools/domains.json`, then `gh release upload v0.0.0-annuaire tools/domains.json --clobber` | the annuaire release, no app release |
 | A domain `redirect`s to another origin | `redirigé vers X`: add `X` at the top of the provider's list in `tools/domains.json`, then the same upload. Proposed **once per new target**, even without a catalogue flip | the annuaire release, no app release |
-| Catalogue down, **at least one** domain `ok` | `le site répond (…) : le code du provider est à corriger`, plus the expected file (`…/<Nom>Provider.kt` if it exists, else the provider name) | app release |
+| Catalogue down, **at least one** domain `ok` | `le site répond (…)`, then the cause the catalogue's failed responses point to (`echecs` in `providers.json`, below): `limitation de débit du site, passager, pas de release` (HTTP 429 in a majority), `contrôle d'accès, protégé, pas de contournement, pas de release` (Cloudflare challenge in a majority), `panne côté site` (5xx in a majority). A majority of `reseau` (no response, timeout) is no HTTP code and may come from our own network or DNS: `pas de réponse (réseau ou DNS), cause non établie (…) : connexion, DNS et code du provider à vérifier, <fichier>`, never `pas de release`. A 403 without a challenge marker, or a 404, names no cause on the site: `codes HTTP reçus par le catalogue (HTTP 404 : 4, sur 4 échec(s), surtout <hôte>) : code du provider à vérifier, <fichier> → release de l'app`. Also `causes mêlées` with no majority. Only with **no** failed response (all 200), or an old reading without `echecs`: `le code du provider est à corriger`, plus the expected file (`…/<Nom>Provider.kt` if it exists, else the provider name) | app release for the messages that name the provider; none for the limitation, challenge and 5xx outage causes |
 | A domain in `challenge` (anti-bot) | `anti-bot …: probablement pas réparable sans backend` | none without a backend |
 | Supported hoster falls (`tombe`) | `extracteur à vérifier` plus the expected `<Nom>Extractor.kt` if it exists | app release |
 | Hoster falls into an access control (`protege`) | `contrôle d'accès documenté : protégé, rien à corriger tant que le contrôle est en place` | none |
+| Every page of a hoster answers a Cloudflare challenge | `défi Cloudflare (contrôle d'accès) : protégé, rien à corriger, pas de release` | none (no alert at all) |
 | Language falls to ≤ 1 catalogue for a title | `langue tombée à N catalogue(s)`: lists the catalogues lost and those left; check those providers or add one for that language | app release |
 | Hoster served by the catalogues no longer read | `extracteur revendiqué qui échoue` or `plus aucun extracteur …`, plus the expected `<Nom>Extractor.kt` | app release |
 | Comeback, hoster listed in `UNSUPPORTED_HOSTERS` (read from `HosterSupport.kt`) | `piste : retirer « X » de UNSUPPORTED_HOSTERS` | app release |
 | Comeback, anything else | nothing: just `de retour` | none |
+
+The failed responses of each catalogue are counted per host and per status by the probe (`ProviderHealthProbeTest`, through a pass-through recorder: same requests, same responses). `echecs` is always present in `providers.json`, `{}` when nothing failed: `{"<hôte>": {"429": 9, "defi": 2, "reseau": 1}}`. Statuses: `429`, `403`, `404`, `5xx`, `defi` (Cloudflare challenge, read from the response the resolution already received, no extra request), `reseau` (no response, timeout), `autre` (any other non-2xx/3xx, counts toward the total but names no cause). A `403` or a `404` without a challenge marker names no cause: it is reported with its codes, never as a site outage or a protection. Redirects are never failures. Exception: `wiflix` never goes through the gateway it is built with (an empty, documented provider, its site is closed to non-browser clients), so its `echecs` is always `{}` and a drop of it can name no HTTP code; the message falls back to `le code du provider est à corriger`.
 
 Priority for a catalogue: a domain that answers wins (the code is wrong), then an
 anti-bot challenge, then a redirect to add, then a dead domain. A catalogue with
@@ -293,7 +319,7 @@ is in that relay list.
 
 | Tool | Parameters | What it does |
 |---|---|---|
-| `sources_status` | none | The latest reading: catalogues, hosters, domains, redundancy per language, hoster coverage, the actionable alerts of that reading (diagnosis in French, as in the Discord message), `running`, and `hosterStates`: the five-state classification of the hosters (`vivant`, `tombe`, `en_panne` as lists sorted by name; `replies`, the `protege` and `non_pris_en_charge` hosters, sorted by links served). |
+| `sources_status` | none | The latest reading: catalogues, hosters, domains, redundancy per language, hoster coverage, the actionable alerts of that reading (diagnosis in French, as in the Discord message), `running`, and `hosterStates`: the six-state classification of the hosters (`vivant`, `tombe`, `en_panne`, `supprime` as lists sorted by name; `replies`, the `protege` and `non_pris_en_charge` hosters, sorted by links served). |
 | `sources_history` | `limit` (1 to 100, default 10) | The last N readings, summarised, with the flips and comebacks they produced, newest first. |
 | `run_reading` | none | Runs a full reading now (several minutes). Refused if a probe runs. Returns the status once finished. |
 | `trace_title` | `tmdb` (integer), `titre` (text, 1 to 200 characters, no control characters), `type` (`serie` default, or `film`), `saison` (0 to 99, series only), `episodes` (1 to 50 distinct integers from 1 to 999, series only) | Runs `EpisodeTraceProbeTest`: each provider, each link, and whether it resolves to a stream. |

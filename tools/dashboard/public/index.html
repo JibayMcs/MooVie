@@ -154,24 +154,28 @@ async function charge() {
       `<td>${esc(d.origin)}</td><td>${esc(d.status)}</td><td class="num">${d.code ?? '-'}</td>` +
       `<td>${d.redirectTo ? esc(d.redirectTo) : ''}</td></tr>`).join('') : '';
 
-  // Cinq états, calculés par diagnose.js (le même classement que l'API MCP).
-  // Rouge seulement pour « tombé » et « en panne » ; protégés et non pris en charge sont repliés en bas.
+  // Six états, calculés par diagnose.js (le même classement que l'API MCP).
+  // Rouge seulement pour « tombé » et « en panne » ; les fichiers supprimés sont en gris (liens morts
+  // côté catalogue, pas une panne) ; protégés et non pris en charge sont repliés en bas.
   const ligneHebergeur = (h, etat) => {
     const rouge = etat === 'tombe' || etat === 'en_panne';
     const libelleEtat = { vivant: '🟢 vivant', tombe: '🔴 tombé', en_panne: '🔴 en panne',
-      protege: '🔒 protégé', non_pris_en_charge: '⚪ non pris en charge' }[etat];
+      supprime: '🗑 fichiers supprimés', protege: '🔒 protégé', non_pris_en_charge: '⚪ non pris en charge' }[etat];
     const pastille = etat === 'vivant' ? 'up' : rouge ? 'down' : 'grey';
     return `<tr class="${rouge ? 'dead' : ''}"><td><span class="dot ${pastille}"></span>${esc(h.name)}</td>` +
       `<td>${libelleEtat}</td><td class="num">${h.links}</td>` +
       `<td class="num">${h.playable ?? '-'}</td><td class="num">${h.resolved ?? '-'}</td><td class="num">${h.tested ?? '-'}</td></tr>`;
   };
   if (classement) {
+    const supprimes = classement.supprime ?? [];
     $('hostersNote').textContent = `${classement.tombe.length} tombé(s), ${classement.en_panne.length} en panne, ` +
+      `${supprimes.length} à fichiers supprimés (liens morts côté catalogue, pas une panne), ` +
       `${classement.replies.length} replié(s) (protégé ou non pris en charge).`;
     $('hosters').innerHTML = [
       ...classement.tombe.map(h => ligneHebergeur(h, 'tombe')),
       ...classement.en_panne.map(h => ligneHebergeur(h, 'en_panne')),
       ...classement.vivant.map(h => ligneHebergeur(h, 'vivant')),
+      ...supprimes.map(h => ligneHebergeur(h, 'supprime')),
     ].join('');
     $('hostersReplies').querySelector('summary').textContent =
       `Protégés et non pris en charge (${classement.replies.length}), par liens servis`;

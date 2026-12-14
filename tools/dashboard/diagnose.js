@@ -90,7 +90,9 @@ function redondanceDe(rapport) {
 
 /**
  * Le rapport `hostercoverage.json`, réduit : par hébergeur, le nombre de liens
- * que nos catalogues rendent et leur verdict (revendiqué, reniflé, aucun extracteur, échec).
+ * que nos catalogues rendent et leur verdict (revendiqué, reniflé, aucun extracteur,
+ * échec, défi Cloudflare, fichier supprimé). `challenged` et `deleted` sont absents
+ * des anciens rapports : 0.
  */
 function couvertureHebergeursDe(rapport) {
   if (!rapport || !Array.isArray(rapport.hosters)) return null;
@@ -101,6 +103,8 @@ function couvertureHebergeursDe(rapport) {
     sniffed: Number(h.sniffed ?? 0),
     none: Number(h.none ?? 0),
     failed: Number(h.failed ?? 0),
+    challenged: Number(h.challenged ?? 0),
+    deleted: Number(h.deleted ?? 0),
   }));
 }
 
@@ -111,23 +115,88 @@ function estLu(h) {
 
 /** Les hébergeurs que l'on ne lit pas du tout, ceux qui nous manquent. */
 function hebergeursManquants(couverture) {
-  return (couverture ?? []).filter((h) => h.links > 0 && !estLu(h));
+  return (couverture ?? []).filter(
+    (h) => h.links > 0 && !estLu(h) && !defiSeulCouverture(h) && !supprimeSeulCouverture(h),
+  );
+}
+
+/**
+ * Un hébergeur dont **toutes** les pages testées répondent un défi Cloudflare
+ * (contrôle d'accès) et qui ne joue rien : protégé, ni tombé ni à réparer. Un
+ * défi mêlé à une vraie erreur ne suffit pas : `challenged` est alors inférieur à
+ * `tested`. Un relevé ancien, sans `challenged`, rend faux.
+ */
+function defiSeul(h) {
+  const defis = Number(h.challenged ?? 0);
+  return !h.alive && defis > 0 && defis === Number(h.tested ?? -1);
+}
+
+/**
+ * Un hébergeur dont **toutes** les pages non jouables sont des fichiers supprimés
+ * (page « fichier introuvable » rendue par l'hébergeur), défis Cloudflare compris :
+ * lien mort côté catalogue, ni tombé ni en panne. Une erreur réelle (`failed`, ou
+ * une page sans réponse) fait que la somme ne couvre pas `tested`. Un relevé
+ * ancien, sans `deleted`, rend faux.
+ */
+function supprimeSeul(h) {
+  const supprimes = Number(h.deleted ?? 0);
+  const defis = Number(h.challenged ?? 0);
+  return !h.alive && supprimes > 0 && supprimes + defis === Number(h.tested ?? -1);
+}
+
+/**
+ * Une ligne de couverture dont **tout** lien non lu est un défi : rien n'est lu,
+ * aucun lien n'a échoué autrement (`failed` ne compte que les vraies erreurs) et
+ * aucun n'est servi sans extracteur (`none`, un vrai « non lu » qui doit rester
+ * compté et basculer).
+ */
+function defiSeulCouverture(h) {
+  return (
+    !estLu(h) &&
+    Number(h.challenged ?? 0) > 0 &&
+    Number(h.failed ?? 0) === 0 &&
+    Number(h.none ?? 0) === 0
+  );
+}
+
+/**
+ * Une ligne de couverture dont les liens non lus sont des **fichiers supprimés**
+ * chez l'hébergeur (page « fichier introuvable » rendue par l'hébergeur, lien mort
+ * côté catalogue), éventuellement mêlés à des défis. Rien n'est lu, aucun lien n'a
+ * échoué (`failed` ne compte que les vraies erreurs) et aucun n'est servi sans
+ * extracteur (`none`). Un fichier supprimé n'est pas un échec d'extracteur : ni
+ * bascule, ni hébergeur non lu, ni release. Un relevé ancien, sans `deleted`, rend faux.
+ */
+function supprimeSeulCouverture(h) {
+  return (
+    !estLu(h) &&
+    Number(h.deleted ?? 0) > 0 &&
+    Number(h.failed ?? 0) === 0 &&
+    Number(h.none ?? 0) === 0
+  );
+}
+
+/** Une ligne de couverture qu'il ne faut pas lire comme une mesure : défi seul, ou fichiers supprimés seuls. */
+function sansMesureCouverture(h) {
+  return defiSeulCouverture(h) || supprimeSeulCouverture(h);
 }
 
 // ── Les cinq états d'un hébergeur ───────────────────────────────────────────
 
 /**
- * Les cinq états d'un hébergeur, dans l'ordre d'affichage.
+ * Les six états d'un hébergeur, dans l'ordre d'affichage.
  *
  * - `vivant` : au moins un lien jouable à ce relevé ;
  * - `tombe` : pris en charge, lisible à un relevé antérieur, plus à celui-ci ;
  * - `en_panne` : pris en charge, jamais lisible dans l'historique ;
  * - `protege` : refus volontaire (contrôle d'accès documenté), ce n'est pas une panne ;
+ * - `supprime` : toutes les pages non jouables sont des fichiers supprimés chez
+ *   l'hébergeur, lien mort côté catalogue : ni panne ni protection ;
  * - `non_pris_en_charge` : aucun extracteur ne le revendique.
  *
  * Seuls `tombe` et `en_panne` sont des pannes.
  */
-const ETATS_HEBERGEUR = ['vivant', 'tombe', 'en_panne', 'protege', 'non_pris_en_charge'];
+const ETATS_HEBERGEUR = ['vivant', 'tombe', 'en_panne', 'protege', 'supprime', 'non_pris_en_charge'];
 
 /**
  * L'état d'une entrée `h` de hébergeurs, d'après ce que dit la sonde (`supported`,
@@ -140,7 +209,10 @@ const ETATS_HEBERGEUR = ['vivant', 'tombe', 'en_panne', 'protege', 'non_pris_en_
 function etatHebergeur(h, historique = [], connus = SANS_CONNAISSANCES) {
   if (h.alive) return 'vivant';
   if (h.gated === true) return 'protege';
+  // Avant défi et fichier supprimé : un hébergeur sans extracteur ne se range pas en « protégé » ni en « supprimé ».
   if (priseEnCharge(h, connus) === false) return 'non_pris_en_charge';
+  if (defiSeul(h)) return 'protege';
+  if (supprimeSeul(h)) return 'supprime';
   const dejaLu = historique.some((s) => (s.hosters ?? []).some((x) => x.name === h.name && x.alive));
   return dejaLu ? 'tombe' : 'en_panne';
 }
@@ -209,7 +281,7 @@ function classeHebergeurs(hist, i, connus = SANS_CONNAISSANCES) {
   const rel = hist[i];
   if (!rel) return null;
   const historique = hist.slice(0, i);
-  const sortie = { vivant: [], tombe: [], en_panne: [], replies: [] };
+  const sortie = { vivant: [], tombe: [], en_panne: [], supprime: [], replies: [] };
   for (const h of rel.hosters ?? []) {
     const etat = etatHebergeur(h, historique, connus);
     const entree = {
@@ -226,7 +298,7 @@ function classeHebergeurs(hist, i, connus = SANS_CONNAISSANCES) {
     if (etat === 'protege' || etat === 'non_pris_en_charge') sortie.replies.push(entree);
     else sortie[etat].push(entree);
   }
-  for (const groupe of ['vivant', 'tombe', 'en_panne']) sortie[groupe].sort(parNom);
+  for (const groupe of ['vivant', 'tombe', 'en_panne', 'supprime']) sortie[groupe].sort(parNom);
   sortie.replies.sort((a, b) => (b.links - a.links) || parNom(a, b));
   return sortie;
 }
@@ -242,8 +314,18 @@ function classeHebergeurs(hist, i, connus = SANS_CONNAISSANCES) {
  * valides.
  */
 function signatureDe(liste) {
-  return Array.isArray(liste) && liste.length ? Object.keys(liste[0]).sort().join(',') : null;
+  return Array.isArray(liste) && liste.length
+    ? Object.keys(liste[0]).filter((c) => !CHAMPS_OPTIONNELS.has(c)).sort().join(',')
+    : null;
 }
+
+/**
+ * Champs ajoutés après coup, absents des anciens relevés : leur présence ne fait
+ * pas une autre forme, sinon le premier relevé d'après la mise à jour suspendrait
+ * la comparaison des hébergeurs et de la couverture. `deleted` (fichiers supprimés)
+ * s'ajoute à `challenged`, sans changer la forme.
+ */
+const CHAMPS_OPTIONNELS = new Set(['challenged', 'deleted', 'echecs']);
 
 /** Les genres dont la forme diffère entre les deux relevés. */
 function genresSuspendus(avant, apres) {
@@ -276,7 +358,28 @@ function reference(hist, i) {
       }
     }
   }
+  ref.hosters = sansDefi(ref.hosters, hist, i, 'hosters', (h) => defiSeul(h) || supprimeSeul(h));
+  ref.hostercoverage = sansDefi(ref.hostercoverage, hist, i, 'hostercoverage', sansMesureCouverture);
   return ref;
+}
+
+/**
+ * La référence d'une entrée sous défi seul n'est pas une lecture de l'hébergeur :
+ * un défi ne dit ni qu'il est tombé ni qu'il est revenu. On remonte donc à sa
+ * dernière lecture sans défi, pour qu'une vraie panne survenue pendant le défi se
+ * voie quand même. Sans telle lecture, l'entrée reste telle quelle.
+ */
+function sansDefi(liste, hist, i, genre, estDefi) {
+  if (!Array.isArray(liste)) return liste;
+  return liste.map((h) => {
+    if (!estDefi(h)) return h;
+    for (let j = i - 1; j >= 0; j--) {
+      const passe = Array.isArray(hist[j][genre]) ? hist[j][genre] : [];
+      const x = passe.find((y) => y.name === h.name);
+      if (x && !estDefi(x)) return x;
+    }
+    return h;
+  });
 }
 
 /**
@@ -293,6 +396,8 @@ function compare(avant, apres, connus = SANS_CONNAISSANCES) {
     for (const item of apres[genre] ?? []) {
       const etait = ancien.get(cle(item));
       if (!etait || etait.alive === item.alive) continue;
+      // Un hébergeur sous défi seul est protégé : ce n'est ni une chute ni un retour.
+      if (genre === 'hosters' && (defiSeul(item) || supprimeSeul(item))) continue;
       if (genre === 'hosters' && !basculeHebergeurReelle(etait, item, connus)) continue;
       bascules.push({ kind, name: item.name ?? item.origin, alive: item.alive, ...detail(item) });
     }
@@ -353,6 +458,10 @@ function comparCouverture(avant, apres) {
   for (const h of apres) {
     const etait = ancien.get(h.name);
     if (!etait || !(h.links > 0) || !(etait.links > 0)) continue;
+    // Tous les échecs sont des défis Cloudflare : contrôle d'accès, pas une bascule.
+    if (defiSeulCouverture(h)) continue;
+    // Tous les liens non lus sont des fichiers supprimés chez l'hébergeur : lien mort, pas une panne.
+    if (supprimeSeulCouverture(h)) continue;
     if (estLu(etait) === estLu(h)) continue;
     sortie.push({
       kind: 'couverture',
@@ -407,6 +516,108 @@ function diagnosticDomaine(statut, provider, origine, redirectTo) {
 }
 
 /**
+ * Statut relevé par la sonde (`echecs`, voir ProviderHealthProbeTest) -> cause.
+ * Un 3xx n'est jamais un échec : la sonde ne le compte pas.
+ */
+const CAUSE_PAR_STATUT = {
+  429: 'limitation',
+  // Seul un défi Cloudflare (marque `cf-mitigated` ou interstitiel) est un contrôle d'accès.
+  defi: 'defi',
+  '5xx': 'panne',
+  // Un échec sans réponse (timeout, connexion refusée, DNS) n'est pas un code HTTP : il peut
+  // venir de notre réseau ou de notre DNS (blocage FAI). Aucune cause n'est établie côté site.
+  reseau: 'reseau',
+  // Un 403 sans marque de défi, ou un 404, n'établit aucune cause côté site : un chemin,
+  // un identifiant ou une requête mal formée de notre part restent possibles. Message neutre.
+  403: 'neutre',
+  404: 'neutre',
+};
+
+const LIBELLE_CAUSE = {
+  limitation: 'HTTP 429',
+  defi: 'défi Cloudflare',
+  panne: 'HTTP 5xx',
+  reseau: 'sans réponse (réseau ou DNS)',
+};
+
+const MESSAGE_CAUSE = {
+  limitation: (precis) => `limitation de débit du site, passager, pas de release (${precis})`,
+  defi: (precis) => `contrôle d'accès, protégé, pas de contournement, pas de release (${precis})`,
+  panne: (precis) => `panne côté site (${precis}), rien à corriger dans le code, pas de release`,
+};
+
+/** Échecs sans réponse : ni le site ni notre code ne sont désignés, la piste reste ouverte. */
+const MESSAGE_RESEAU = (precis, fichier) =>
+  `pas de réponse (réseau ou DNS), cause non établie (${precis}) : connexion, DNS et code du provider à vérifier, ${fichier}`;
+
+/** Codes 403 et 404 sans défi : on cite ce qui a été reçu, et on garde la piste de notre code. */
+const MESSAGE_NEUTRE = (precis, fichier) =>
+  `codes HTTP reçus par le catalogue (${precis}) : code du provider à vérifier, ${fichier} → release de l'app`;
+
+/**
+ * La cause probable des échecs d'un catalogue dont l'accueil répond, d'après le
+ * résumé `echecs` de son relevé (hôte -> statut -> nombre de réponses non réussies).
+ *
+ * Renvoie null sans résumé (relevé ancien), avec `echecs: null` (catalogue non
+ * mesuré par la sonde, absent de CONSTRUCTEURS_CATALOGUES) ou sans aucun échec :
+ * le message d'origine s'applique alors. Une cause n'est nommée que si elle fait **plus de
+ * la moitié** des échecs ; sinon les causes sont mêlées, et on le dit sans
+ * désigner notre code. Une cause **neutre** (403 sans défi, 404) ne désigne jamais
+ * le site : elle cite les codes reçus et renvoie vers le code du provider.
+ */
+function causeEchecs(echecs, fichier) {
+  // null : non mesuré. Rien à en déduire, le message d'origine reste.
+  if (echecs === null || echecs === undefined || typeof echecs !== 'object') return null;
+  const parCause = { limitation: 0, defi: 0, panne: 0, reseau: 0, neutre: 0 };
+  const parHote = { limitation: {}, defi: {}, panne: {}, reseau: {}, neutre: {} };
+  const parStatut = {};
+  let total = 0;
+  let autres = 0;
+  for (const [hote, statuts] of Object.entries(echecs)) {
+    for (const [statut, brut] of Object.entries(statuts ?? {})) {
+      const n = Number(brut) || 0;
+      if (n <= 0) continue;
+      total += n;
+      const cause = CAUSE_PAR_STATUT[statut];
+      if (!cause) {
+        autres += n;
+        continue;
+      }
+      parCause[cause] += n;
+      parHote[cause][hote] = (parHote[cause][hote] ?? 0) + n;
+      if (cause === 'neutre') parStatut[statut] = (parStatut[statut] ?? 0) + n;
+    }
+  }
+  if (total === 0) return null;
+
+  // Ordre d'égalité sans objet : une cause seule peut dépasser la moitié.
+  const [cause, n] = Object.entries(parCause).sort((a, b) => b[1] - a[1])[0];
+  if (n * 2 > total) {
+    const [hote] = Object.entries(parHote[cause]).sort((a, b) => b[1] - a[1])[0] ?? [];
+    const surtout = hote ? `, surtout ${hote}` : '';
+    if (cause === 'neutre') {
+      const codes = Object.entries(parStatut).map(([s, k]) => `HTTP ${s} : ${k}`).join(', ');
+      return MESSAGE_NEUTRE(`${codes}, sur ${total} échec(s)${surtout}`, fichier);
+    }
+    if (cause === 'reseau') {
+      return MESSAGE_RESEAU(`${LIBELLE_CAUSE[cause]} : ${n} échec(s) sur ${total}${surtout}`, fichier);
+    }
+    return MESSAGE_CAUSE[cause](`${LIBELLE_CAUSE[cause]} : ${n} échec(s) sur ${total}${surtout}`);
+  }
+  const details = [];
+  for (const [c, k] of Object.entries(parCause)) {
+    if (k <= 0) continue;
+    if (c === 'neutre') {
+      for (const [s, m] of Object.entries(parStatut)) details.push(`HTTP ${s} : ${m}`);
+    } else {
+      details.push(`${LIBELLE_CAUSE[c]} : ${k}`);
+    }
+  }
+  if (autres > 0) details.push(`autres : ${autres}`);
+  return `échecs de causes mêlées, aucune dominante (${details.join(', ')}) : à lire sur le site avant toute release`;
+}
+
+/**
  * Le diagnostic d'un catalogue tombé, d'après ses domaines dans le relevé.
  *
  * Ordre : un domaine qui répond l'emporte (le code est à corriger), puis un
@@ -424,7 +635,11 @@ function diagnosticCatalogue(nom, instantane, fichiers) {
 
   const ok = doms.find((d) => d.status === 'ok');
   if (ok) {
-    return `le site répond (${ok.origin}, HTTP ${ok.code}) : le code du provider est à corriger, ${fichier} → release de l'app`;
+    const page = `le site répond (${ok.origin}, HTTP ${ok.code})`;
+    // L'accueil répond : on cherche ce que disent les pages de contenu avant d'accuser notre code.
+    const cause = causeEchecs(instantane.providers?.find((x) => x.name === nom)?.echecs, fichier);
+    if (cause) return `${page} : ${cause}`;
+    return `${page} : le code du provider est à corriger, ${fichier} → release de l'app`;
   }
   const defi = doms.find((d) => d.status === 'challenge');
   if (defi) return msgAntiBot(defi.origin);
@@ -456,6 +671,10 @@ function hebergeurDuDomaine(domaine, instantane) {
   return (instantane?.hosters ?? []).find((h) => morceaux.includes(String(h.name).toLowerCase())) ?? null;
 }
 
+/** Un défi Cloudflare, toutes pages touchées : un contrôle d'accès, rien à corriger chez nous. */
+const MSG_DEFI = "défi Cloudflare (contrôle d'accès) : protégé, rien à corriger, pas de release";
+const MSG_SUPPRIME = "fichier supprimé chez l'hébergeur : lien mort côté catalogue, rien à corriger, pas de release";
+
 const PANNE_CHEZ_LUI =
   "serveur de l'hébergeur en panne (ses pages répondent 5xx) : rien à corriger chez nous, attendre son retour (pas de release)";
 
@@ -484,12 +703,17 @@ function diagnostique(b, instantane, fichiers = [], connus = SANS_CONNAISSANCES)
       : '';
   }
   if (b.kind === 'hébergeur') {
+    const h = (instantane?.hosters ?? []).find((x) => x.name === b.name);
+    if (h && defiSeul(h)) return MSG_DEFI;
+    if (h && supprimeSeul(h)) return MSG_SUPPRIME;
     if (b.etat === 'protege') {
       return "contrôle d'accès documenté : protégé, rien à corriger tant que le contrôle est en place";
     }
-    const h = (instantane?.hosters ?? []).find((x) => x.name === b.name);
     if (hebergeurEnPanneChezLui(h)) return PANNE_CHEZ_LUI;
-    return `extracteur à vérifier : ${refFichier(b.name, 'Extractor', 'hébergeur', fichiers)} → release de l'app`;
+    // Un défi mêlé à une vraie erreur : on le dit, sans le compter parmi les erreurs.
+    const defis = Number(h?.challenged ?? 0);
+    const note = defis > 0 ? ` (${defis} page(s) sous défi Cloudflare, non comptées)` : '';
+    return `extracteur à vérifier : ${refFichier(b.name, 'Extractor', 'hébergeur', fichiers)}${note} → release de l'app`;
   }
   if (b.kind === 'domaine') return diagnosticDomaine(b.statut, b.provider, b.origin, b.redirectTo);
   return diagnosticCatalogue(b.name, instantane, fichiers);
@@ -684,8 +908,13 @@ function composeAlerte(evts, instantane, connus = SANS_CONNAISSANCES) {
   if (fragiles) lignes.push(`Redondance : **${fragiles.length}** couple(s) titre/langue à 1 catalogue ou moins`);
   const manquants = hebergeursManquants(instantane.hostercoverage);
   if (instantane.hostercoverage) lignes.push(`Hébergeurs servis non lus : **${manquants.length}**`);
+  // Un fichier supprimé chez l'hébergeur n'est jamais une panne : on le dit, sans rien en faire.
+  const supprimes = (instantane.hostercoverage ?? []).filter(supprimeSeulCouverture);
+  if (supprimes.length) {
+    lignes.push(`🗑 Fichiers supprimés chez l'hébergeur (${supprimes.map((h) => h.name).join(', ')}) : liens morts côté catalogue, rien à corriger, pas de release`);
+  }
   // Le total ne compte que les hébergeurs pris en charge : un hébergeur sans extracteur n'est pas une panne.
-  const pris = instantane.hosters.filter((h) => priseEnCharge(h, connus) !== false && h.gated !== true);
+  const pris = instantane.hosters.filter((h) => priseEnCharge(h, connus) !== false && h.gated !== true && !defiSeul(h) && !supprimeSeul(h));
   const vivants = pris.filter((h) => h.alive).length;
   lignes.push(`Hébergeurs vivants : **${vivants}/${pris.length}** (pris en charge)`);
   if (instantane.coverage) {
@@ -706,6 +935,12 @@ module.exports = {
   couvertureHebergeursDe,
   hebergeursManquants,
   estLu,
+  defiSeul,
+  defiSeulCouverture,
+  supprimeSeulCouverture,
+  supprimeSeul,
+  MSG_DEFI,
+  MSG_SUPPRIME,
   ETATS_HEBERGEUR,
   etatHebergeur,
   priseEnCharge,

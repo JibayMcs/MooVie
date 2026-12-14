@@ -9,7 +9,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { creeSondes } = require('./lib/sondes.js');
+const { creeSondes, resumeLecture } = require('./lib/sondes.js');
 
 const silencieux = { log() {}, error() {}, warn() {} };
 /** Résolveur de test : tout nom est public. Évite le DNS réel dans les tests. */
@@ -306,4 +306,17 @@ test('historique : gardé en mémoire, relu si le fichier change, protégé des 
 
   fs.appendFileSync(fichier, JSON.stringify({ at: 'b' }) + '\n');
   assert.deepEqual(sondes.litHistorique().map((s) => s.at), ['a', 'b'], 'un ajout hors du tableau de bord est vu');
+});
+
+test('resumeLecture : recopie challenged et deleted pour les hébergeurs', () => {
+  const r = resumeLecture({
+    at: 'x',
+    hosters: [
+      { name: 'a', alive: false, tested: 2, challenged: 0, deleted: 2 },
+      { name: 'b', alive: true },
+    ],
+  });
+  assert.equal(r.hebergeurs[0].deleted, 2);
+  assert.equal(r.hebergeurs[0].challenged, 0);
+  assert.equal(r.hebergeurs[1].deleted, null);
 });

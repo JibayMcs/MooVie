@@ -105,11 +105,13 @@ function resumeLecture(s) {
       playable: h.playable ?? null,
       resolved: h.resolved ?? null,
       tested: h.tested ?? null,
+      challenged: h.challenged ?? null,
+      deleted: h.deleted ?? null,
     })),
     domaines,
     redondance: diagnostic.fragilesDe(s.redundancy),
     couvertureHebergeurs: Array.isArray(s.hostercoverage)
-      ? s.hostercoverage.map((h) => ({ name: h.name, links: h.links, claimed: h.claimed, sniffed: h.sniffed, none: h.none, failed: h.failed }))
+      ? s.hostercoverage.map((h) => ({ name: h.name, links: h.links, claimed: h.claimed, sniffed: h.sniffed, none: h.none, failed: h.failed, challenged: h.challenged ?? null, deleted: h.deleted ?? null }))
       : null,
     couverture: s.coverage ?? null,
   };

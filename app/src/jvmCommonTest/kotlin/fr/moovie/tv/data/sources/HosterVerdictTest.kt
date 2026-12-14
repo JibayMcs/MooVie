@@ -59,6 +59,23 @@ class HosterVerdictTest {
     }
 
     @Test
+    fun `toutes les pages supprimees, defis compris - lien mort chez l hebergeur, pas une panne`() {
+        val verdict = HosterHealthProbeTest.verdictHebergeur(
+            resolus = 0, jouables = 0, injoignables = 0, testes = 3, supprimes = 2, defis = 1,
+        )
+        assertTrue(verdict.contains("fichier supprimé"), verdict)
+        assertTrue(!verdict.contains("AUCUN RESOLU"), verdict)
+    }
+
+    @Test
+    fun `une page supprimee sur trois, les autres sans reponse - l extracteur reste suspect`() {
+        val verdict = HosterHealthProbeTest.verdictHebergeur(
+            resolus = 0, jouables = 0, injoignables = 0, testes = 3, supprimes = 1,
+        )
+        assertTrue(verdict.contains("AUCUN RESOLU"), verdict)
+    }
+
+    @Test
     fun `seuls les 5xx sont une panne serveur, 522 de Cloudflare compris`() {
         assertTrue(HosterHealthProbeTest.estPanneServeur(522))
         assertTrue(HosterHealthProbeTest.estPanneServeur(500))

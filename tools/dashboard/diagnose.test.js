@@ -288,7 +288,7 @@ test('redondanceDe et couvertureHebergeursDe réduisent les rapports des sondes'
   assert.equal(diag.redondanceDe(null), null);
   assert.equal(diag.couvertureHebergeursDe({}), null);
   assert.deepEqual(diag.couvertureHebergeursDe({ hosters: [{ name: 'voe.sx', links: 2, claimed: 1 }] }),
-    [{ name: 'voe.sx', links: 2, claimed: 1, sniffed: 0, none: 0, failed: 0 }]);
+    [{ name: 'voe.sx', links: 2, claimed: 1, sniffed: 0, none: 0, failed: 0, challenged: 0, deleted: 0 }]);
 });
 
 test('une langue qui tombe à 1 catalogue alerte, avec les catalogues perdus', () => {
@@ -390,6 +390,19 @@ test("le message d'alerte résume la redondance et les hébergeurs manquants", (
   assert.match(msg, /Hébergeurs servis non lus : \*\*1\*\*/);
 });
 
+test("le message d'alerte ne compte pas un hébergeur sous défi Cloudflare parmi les non lus", () => {
+  const couv = [cov('x.io', 0, { none: 1 }), cov('defi.io', 0, { challenged: 3 })];
+  const a = avecMesures('t0', { redundancy: [red('Dune', { VF: 2 })], hostercoverage: couv });
+  const b = avecMesures('t1', { redundancy: [red('Dune', { VF: 1 })], hostercoverage: couv });
+  b.hosters = [h('uqload', false)];
+  assert.deepEqual(diag.hebergeursManquants(b.hostercoverage).map((x) => x.name), ['x.io']);
+  const msg = diag.composeAlerte(evts([a, b]), b);
+  assert.match(msg, /Hébergeurs servis non lus : \*\*1\*\*/);
+  // Un défi mêlé à une vraie erreur reste compté.
+  const mele = [cov('x.io', 0, { none: 1 }), cov('mele.io', 0, { challenged: 1, failed: 2 })];
+  assert.equal(diag.hebergeursManquants(mele).length, 2);
+});
+
 // ── Les cinq états des hébergeurs ──────────────────────────────────────────
 
 /** Un hébergeur tel que la sonde le rend, avec ses mesures de prise en charge. */
@@ -408,6 +421,37 @@ test('etatHebergeur : une entrée sans supported ni gated (ancienne sonde) garde
   const ancienne = { name: 'voe', alive: false, playable: 0, resolved: 0, tested: 1 };
   assert.equal(diag.etatHebergeur(ancienne, []), 'en_panne');
   assert.equal(diag.etatHebergeur(ancienne, [{ hosters: [{ name: 'voe', alive: true }] }]), 'tombe');
+});
+
+test('supprimeSeul : toutes les pages non jouables sont supprimées, défis compris', () => {
+  assert.equal(diag.supprimeSeul(hb('playmogo', false, { deleted: 3, tested: 3 })), true);
+  assert.equal(diag.supprimeSeul(hb('playmogo', false, { deleted: 2, challenged: 1, tested: 3 })), true);
+  assert.equal(diag.supprimeSeul(hb('playmogo', false, { deleted: 2, tested: 3 })), false, 'une page sans réponse : pas seul');
+  assert.equal(diag.supprimeSeul(hb('playmogo', true, { deleted: 3, tested: 3 })), false, 'vivant');
+  assert.equal(diag.supprimeSeul(hb('playmogo', false, { tested: 3 })), false, 'relevé ancien, sans deleted');
+});
+
+test('etatHebergeur : toutes les pages supprimées, défis compris : supprime, ni tombé ni en panne', () => {
+  const passe = [{ at: 't0', hosters: [hb('playmogo', true)] }];
+  assert.equal(diag.etatHebergeur(hb('playmogo', false, { deleted: 2, challenged: 1, tested: 3 }), passe), 'supprime');
+  assert.equal(diag.etatHebergeur(hb('playmogo', false, { deleted: 3, tested: 3 }), []), 'supprime', 'jamais lisible : pas en_panne');
+  assert.equal(diag.etatHebergeur(hb('playmogo', false, { deleted: 2, tested: 3 }), passe), 'tombe', 'une erreur réelle reste une panne');
+});
+
+test('etatHebergeur : la prise en charge passe avant défi et fichier supprimé', () => {
+  const passe = [{ at: 't0', hosters: [hb('sendvid', true)] }];
+  assert.equal(diag.etatHebergeur(hb('sendvid', false, { supported: false, challenged: 1, tested: 1 }), passe), 'non_pris_en_charge');
+  assert.equal(diag.etatHebergeur(hb('sendvid', false, { supported: false, deleted: 1, tested: 1 }), passe), 'non_pris_en_charge');
+  assert.equal(diag.etatHebergeur(hb('voe', false, { challenged: 1, tested: 1 }), passe), 'protege', 'pris en charge : défi seul reste protégé');
+});
+
+test('un hébergeur dont toutes les pages sont supprimées ne bascule pas et ne déclenche pas « extracteur à vérifier »', () => {
+  const avant = [{ at: 't0', hosters: [hb('playmogo', true)] }];
+  const apres = { at: 't1', hosters: [hb('playmogo', false, { deleted: 2, challenged: 1, tested: 3, links: 3 })] };
+  assert.deepEqual(diag.evenementsDe([...avant, apres], 1, []), [], 'aucune bascule');
+  const action = diag.diagnostique({ kind: 'hébergeur', name: 'playmogo', alive: false, etat: 'supprime' }, apres, []);
+  assert.equal(action, diag.MSG_SUPPRIME);
+  assert.doesNotMatch(action, /extracteur à vérifier/);
 });
 
 test('un hébergeur protégé se range hors du rouge, même après avoir été lisible', () => {
@@ -627,6 +671,104 @@ test('les sources du dépôt : dood, uqload et voe ont un extracteur et ne sont 
   assert.ok(connus.nonPris.has('video'), 'la liste est lue jusqu au bout, parenthèses des commentaires comprises');
 });
 
+// ── Défi Cloudflare (contrôle d'accès) : protégé, jamais tombé ─────────────
+
+/** Un hébergeur dont toutes les pages testées répondent un défi Cloudflare. */
+const defi = (name, n = 3) => ({ name, alive: false, playable: 0, resolved: 0, tested: n, links: n, supported: true, gated: false, challenged: n });
+
+test('tout défi Cloudflare : hébergeur protégé, ni bascule ni alerte', () => {
+  const hist = [
+    releve('t0', { hosters: [hb('playmogo', true)] }),
+    releve('t1', { hosters: [defi('playmogo')] }),
+    releve('t2', { hosters: [defi('playmogo')] }),
+  ];
+  assert.deepEqual(evts(hist).filter((e) => e.kind === 'hébergeur'), []);
+  assert.equal(diag.composeAlerte(evts(hist), hist[2]), null, 'aucun message Discord');
+  const c = diag.classeHebergeurs(hist, 2);
+  assert.deepEqual(c.replies.map((x) => [x.name, x.etat]), [['playmogo', 'protege']]);
+  assert.deepEqual(c.tombe, []);
+  assert.deepEqual(c.en_panne, []);
+});
+
+test("défi mêlé à une vraie erreur : seule la vraie panne alerte, le défi est nommé à part", () => {
+  const mixte = { ...hb('vidzy', false), tested: 3, links: 3, challenged: 2 };
+  const hist = [
+    releve('t0', { hosters: [hb('playmogo', true), hb('vidzy', true)] }),
+    releve('t1', { hosters: [defi('playmogo'), mixte] }),
+  ];
+  const e = evts(hist).filter((x) => x.kind === 'hébergeur');
+  assert.deepEqual(e.map((x) => x.name), ['vidzy']);
+  assert.match(e[0].action, /2 page\(s\) sous défi Cloudflare, non comptées/);
+  const message = diag.composeAlerte(evts(hist), hist[1]);
+  assert.match(message, /vidzy/);
+  assert.doesNotMatch(message, /playmogo/);
+});
+
+test("couverture : un défi seul ne bascule pas, un échec réel mêlé à un défi bascule", () => {
+  const hist = [
+    { ...releve('t0'), hostercoverage: [cov('playmogo.com', 3), cov('vidzy.org', 3)] },
+    { ...releve('t1'), hostercoverage: [
+      cov('playmogo.com', 0, { challenged: 3 }),
+      cov('vidzy.org', 0, { failed: 1, challenged: 2 }),
+    ] },
+  ];
+  const c = evts(hist).filter((x) => x.kind === 'couverture');
+  assert.deepEqual(c.map((x) => x.name), ['vidzy.org']);
+  assert.equal(c[0].echecs, 1);
+});
+
+test("couverture : des liens sans extracteur mêlés à des défis restent comptés non lus et basculent", () => {
+  const mixte = cov('mixte.io', 0, { none: 1, challenged: 2 });
+  assert.equal(diag.defiSeulCouverture(mixte), false);
+  assert.deepEqual(diag.hebergeursManquants([mixte]).map((x) => x.name), ['mixte.io']);
+  const hist = [
+    { ...releve('t0'), hostercoverage: [cov('mixte.io', 3)] },
+    { ...releve('t1'), hostercoverage: [mixte] },
+  ];
+  const c = evts(hist).filter((x) => x.kind === 'couverture');
+  assert.deepEqual(c.map((x) => x.name), ['mixte.io']);
+  assert.equal(c[0].alive, false);
+  assert.equal(c[0].sansExtracteur, 1);
+});
+
+test('après un défi, une vraie panne se voit quand même (la référence remonte à la dernière lecture)', () => {
+  const hist = [
+    releve('t0', { hosters: [hb('playmogo', true)] }),
+    releve('t1', { hosters: [defi('playmogo')] }),
+    releve('t2', { hosters: [hb('playmogo', false)] }),
+  ];
+  const e = evts(hist).filter((x) => x.kind === 'hébergeur' && x.alive === false);
+  assert.equal(e.length, 1);
+  assert.equal(e[0].name, 'playmogo');
+  assert.equal(e[0].etat, 'tombe');
+});
+
+test("un défi ne suspend ni les hébergeurs ni la couverture : le champ challenged n'est pas une forme", () => {
+  const sans = [{ name: 'voe', alive: false, playable: 0, resolved: 0, tested: 1 }];
+  const avec = [{ ...sans[0], challenged: 0 }];
+  assert.equal(diag.signatureDe(sans), diag.signatureDe(avec));
+  const avant = { at: 't0', hosters: [hb('voe', true)], hostercoverage: [cov('voe.sx', 3)] };
+  const apres = { at: 't1', hosters: [defi('voe')], hostercoverage: [cov('voe.sx', 0, { challenged: 3 })] };
+  assert.deepEqual(diag.genresSuspendus(avant, apres), []);
+});
+
+test("relevé ancien sans challenged : une panne reste une panne, un échec de couverture reste un échec", () => {
+  assert.equal(diag.defiSeul(h('voe', false)), false);
+  assert.equal(diag.defiSeulCouverture(cov('voe.sx', 0, { failed: 3 })), false);
+  const hist = [releve('t0', { hosters: [h('voe', true)] }), releve('t1', { hosters: [h('voe', false)] })];
+  const e = evts(hist).filter((x) => x.kind === 'hébergeur');
+  assert.equal(e.length, 1);
+  assert.equal(e[0].alive, false);
+  assert.equal(e[0].etat, 'tombe');
+});
+
+test('un défi seul se nomme « protégé » dans le diagnostic, sans piste de release', () => {
+  const instantane = { hosters: [defi('playmogo')] };
+  const action = diag.diagnostique({ kind: 'hébergeur', name: 'playmogo', alive: false, etat: 'protege' }, instantane, []);
+  assert.equal(action, "défi Cloudflare (contrôle d'accès) : protégé, rien à corriger, pas de release");
+  assert.equal(action, diag.MSG_DEFI);
+});
+
 test('listeNonPrisEnCharge ignore les noms cités en commentaire ; liste introuvable : vide', () => {
   const source = `val UNSUPPORTED_HOSTERS: Set<String> = setOf(
     // retiré (voir "voe")
@@ -634,4 +776,223 @@ test('listeNonPrisEnCharge ignore les noms cités en commentaire ; liste introuv
 )`;
   assert.deepEqual(listeNonPrisEnCharge(source), ['netu']);
   assert.deepEqual(listeNonPrisEnCharge(''), []);
+});
+
+// ── Cause probable d'un catalogue dont l'accueil répond ─────────────────────
+
+/** Un catalogue qui tombe alors que son accueil répond, avec son résumé d'échecs. */
+function catalogueTombeAvec(echecs) {
+  return [
+    releve('2026-11-01T00:00:00Z', { domains: [d('fstream', 'https://fs26.lol', 'ok')] }),
+    releve('2026-11-01T06:00:00Z', {
+      providers: [{ ...p('fstream', false), echecs }],
+      domains: [d('fstream', 'https://fs26.lol', 'ok')],
+    }),
+  ];
+}
+
+const actionCatalogue = (hist) => evts(hist, [FICHIER_FSTREAM]).find((x) => x.kind === 'catalogue').action;
+
+test('catalogue tombé, accueil ok, majorité de 429 : limitation passagère, pas de release', () => {
+  const action = actionCatalogue(catalogueTombeAvec({ 'api.fstream.test': { 429: 9, 403: 1 } }));
+  assert.ok(action.includes('le site répond'));
+  assert.ok(action.includes('limitation de débit du site, passager, pas de release'));
+  assert.ok(action.includes('HTTP 429 : 9 échec(s) sur 10, surtout api.fstream.test'));
+  assert.ok(!action.includes('le code du provider est à corriger'));
+});
+
+test('catalogue tombé, accueil ok, défi Cloudflare en majorité : contrôle d\'accès, pas de contournement', () => {
+  const action = actionCatalogue(catalogueTombeAvec({ 'fs.test': { defi: 5, 403: 1, '5xx': 1 } }));
+  assert.ok(action.includes("contrôle d'accès, protégé, pas de contournement, pas de release"));
+  assert.ok(!action.includes('le code du provider est à corriger'));
+});
+
+test('catalogue tombé, accueil ok, 5xx en majorité : panne côté site', () => {
+  const action = actionCatalogue(catalogueTombeAvec({ 'fs.test': { '5xx': 4, reseau: 1, 404: 1 } }));
+  assert.ok(action.includes('panne côté site'));
+  assert.ok(action.includes('HTTP 5xx : 4 échec(s) sur 6'));
+  assert.ok(action.includes('rien à corriger dans le code, pas de release'));
+  assert.ok(!action.includes('le code du provider est à corriger'));
+});
+
+test('catalogue tombé, accueil ok, échecs réseau en majorité : cause non établie, jamais « panne côté site » ni « pas de release »', () => {
+  const action = actionCatalogue(catalogueTombeAvec({ 'fs.test': { reseau: 4, '5xx': 1 } }));
+  assert.ok(action.includes('pas de réponse (réseau ou DNS), cause non établie'));
+  assert.ok(action.includes('sans réponse (réseau ou DNS) : 4 échec(s) sur 5, surtout fs.test'));
+  assert.ok(action.includes('à vérifier'));
+  assert.ok(action.includes(FICHIER_FSTREAM));
+  assert.ok(!action.includes('panne côté site'));
+  assert.ok(!action.includes('pas de release'));
+  assert.ok(!action.includes('rien à corriger'));
+});
+
+test('catalogue tombé, accueil ok, 404 seuls : codes cités, code du provider à vérifier, jamais « panne côté site » ni « pas de release »', () => {
+  const action = actionCatalogue(catalogueTombeAvec({ 'fs.test': { 404: 4 } }));
+  assert.ok(action.includes('HTTP 404 : 4, sur 4 échec(s), surtout fs.test'));
+  assert.ok(action.includes('code du provider à vérifier'));
+  assert.ok(action.includes(FICHIER_FSTREAM));
+  assert.ok(action.includes("→ release de l'app"));
+  assert.ok(!action.includes('panne côté site'));
+  assert.ok(!action.includes('pas de release'));
+  assert.ok(!action.includes('protégé'));
+  assert.ok(!action.includes('le code du provider est à corriger'));
+});
+
+test('catalogue tombé, accueil ok, 403 sans défi en majorité : pas de « contrôle d\'accès », codes cités', () => {
+  const action = actionCatalogue(catalogueTombeAvec({ 'fs.test': { 403: 5, 404: 1 } }));
+  assert.ok(action.includes('HTTP 403 : 5, HTTP 404 : 1, sur 6 échec(s)'));
+  assert.ok(action.includes('code du provider à vérifier'));
+  assert.ok(action.includes("→ release de l'app"));
+  assert.ok(!action.includes("contrôle d'accès"));
+  assert.ok(!action.includes('protégé'));
+  assert.ok(!action.includes('pas de release'));
+  assert.ok(!action.includes('panne côté site'));
+});
+
+test('un défi mêlé à des 403 : seul le défi est nommé protégé, les 403 restent neutres', () => {
+  const action = actionCatalogue(catalogueTombeAvec({ 'fs.test': { defi: 4, 403: 1 } }));
+  assert.ok(action.includes("contrôle d'accès, protégé, pas de contournement, pas de release"));
+  assert.ok(action.includes('défi Cloudflare : 4 échec(s) sur 5'));
+});
+
+test('catalogue tombé, accueil ok, tout en 200 : le message d\'origine est gardé', () => {
+  const action = actionCatalogue(catalogueTombeAvec({}));
+  assert.ok(action.includes('le code du provider est à corriger'));
+  assert.ok(action.includes(FICHIER_FSTREAM));
+  assert.ok(action.includes("→ release de l'app"));
+});
+
+test('catalogue tombé, accueil ok, relevé ancien sans le champ echecs : message d\'origine', () => {
+  const hist = [
+    releve('2026-11-01T00:00:00Z', { domains: [d('fstream', 'https://fs26.lol', 'ok')] }),
+    releve('2026-11-01T06:00:00Z', {
+      providers: [p('fstream', false)],
+      domains: [d('fstream', 'https://fs26.lol', 'ok')],
+    }),
+  ];
+  const action = actionCatalogue(hist);
+  assert.ok(action.includes('le code du provider est à corriger'));
+});
+
+test('catalogue tombé, accueil ok, echecs: null (non mesuré) : message d\'origine, comme un relevé ancien', () => {
+  const action = actionCatalogue(catalogueTombeAvec(null));
+  assert.ok(action.includes('le code du provider est à corriger'));
+  assert.ok(action.includes(FICHIER_FSTREAM));
+  assert.ok(action.includes("→ release de l'app"));
+});
+
+test('echecs: null ne suspend pas la comparaison des catalogues', () => {
+  const hist = [
+    releve('2026-11-01T00:00:00Z', { providers: [{ ...p('fstream', true), echecs: { 'fs.test': { 429: 1 } } }] }),
+    releve('2026-11-01T06:00:00Z', { providers: [{ ...p('fstream', false), echecs: null }] }),
+  ];
+  assert.ok(evts(hist).some((x) => x.kind === 'catalogue' && x.alive === false));
+});
+
+test('causes mêlées sans majorité : on le dit, sans accuser le code', () => {
+  const action = actionCatalogue(catalogueTombeAvec({ 'fs.test': { 429: 2, 404: 2 } }));
+  assert.ok(action.includes('échecs de causes mêlées, aucune dominante'));
+  assert.ok(action.includes('HTTP 429 : 2'));
+  assert.ok(action.includes('à lire sur le site avant toute release'));
+  assert.ok(!action.includes('le code du provider est à corriger'));
+});
+
+test('un statut inconnu (autre 4xx) ne désigne aucune cause : pas de majorité, causes mêlées', () => {
+  const action = actionCatalogue(catalogueTombeAvec({ 'fs.test': { autre: 3, 429: 1 } }));
+  assert.ok(action.includes('échecs de causes mêlées'));
+  assert.ok(action.includes('autres : 3'));
+});
+
+test('le champ echecs est optionnel : son apparition ne suspend pas la comparaison des catalogues', () => {
+  const hist = [
+    releve('2026-11-01T00:00:00Z', { providers: [p('fstream', true)] }),
+    releve('2026-11-01T06:00:00Z', { providers: [{ ...p('fstream', false), echecs: { 'fs.test': { 429: 1 } } }] }),
+  ];
+  assert.ok(evts(hist).some((x) => x.kind === 'catalogue' && x.alive === false));
+});
+
+// ── Fichier supprimé chez l'hébergeur : lien mort, jamais une panne ─────────
+
+test('couverture : le champ deleted est lu, et vaut 0 dans un relevé ancien qui ne le porte pas', () => {
+  const nouveau = diag.couvertureHebergeursDe({ hosters: [{ name: 'playmogo.com', links: 3, deleted: 3 }] });
+  assert.equal(nouveau[0].deleted, 3);
+  const ancien = diag.couvertureHebergeursDe({ hosters: [{ name: 'voe.sx', links: 2, failed: 1 }] });
+  assert.equal(ancien[0].deleted, 0);
+});
+
+test('tous les liens non lus sont des fichiers supprimés : ni bascule, ni hébergeur non lu', () => {
+  const mort = cov('playmogo.com', 0, { deleted: 3 });
+  assert.equal(diag.supprimeSeulCouverture(mort), true);
+  assert.deepEqual(diag.hebergeursManquants([mort]), []);
+  const hist = [
+    { ...releve('t0'), hostercoverage: [cov('playmogo.com', 3)] },
+    { ...releve('t1'), hostercoverage: [mort] },
+  ];
+  assert.deepEqual(evts(hist).filter((x) => x.kind === 'couverture'), []);
+});
+
+test('fichiers supprimés mêlés à des défis : toujours sans bascule ni comptage', () => {
+  const mort = cov('mixte.io', 0, { deleted: 2, challenged: 1 });
+  assert.equal(diag.supprimeSeulCouverture(mort), true);
+  assert.deepEqual(diag.hebergeursManquants([mort]), []);
+});
+
+test('fichiers supprimés mêlés à une vraie erreur : seule l erreur compte et bascule', () => {
+  const mixte = cov('mixte.io', 0, { deleted: 2, failed: 1 });
+  assert.equal(diag.supprimeSeulCouverture(mixte), false);
+  assert.deepEqual(diag.hebergeursManquants([mixte]).map((x) => x.name), ['mixte.io']);
+  const hist = [
+    { ...releve('t0'), hostercoverage: [cov('mixte.io', 3)] },
+    { ...releve('t1'), hostercoverage: [mixte] },
+  ];
+  const c = evts(hist).filter((x) => x.kind === 'couverture');
+  assert.deepEqual(c.map((x) => x.name), ['mixte.io']);
+  assert.equal(c[0].echecs, 1, 'seuls les failed sont comptés');
+});
+
+test('fichiers supprimés mêlés à un lien sans extracteur : restent comptés non lus', () => {
+  const mixte = cov('mixte.io', 0, { deleted: 2, none: 1 });
+  assert.equal(diag.supprimeSeulCouverture(mixte), false);
+  assert.deepEqual(diag.hebergeursManquants([mixte]).map((x) => x.name), ['mixte.io']);
+});
+
+test('après une suppression, le retour de l hébergeur ne bascule pas, et une vraie panne reste visible', () => {
+  const hist = [
+    { ...releve('t0'), hostercoverage: [cov('playmogo.com', 3)] },
+    { ...releve('t1'), hostercoverage: [cov('playmogo.com', 0, { deleted: 3 })] },
+    { ...releve('t2'), hostercoverage: [cov('playmogo.com', 3)] },
+  ];
+  assert.deepEqual(evts(hist).filter((x) => x.kind === 'couverture'), [], 'la référence remonte à la dernière lecture');
+});
+
+test("message : un fichier supprimé est nommé, sans release, et n'est pas compté parmi les non lus", () => {
+  const avant = [cov('mort.io', 3), cov('x.io', 3)];
+  const apres = [cov('mort.io', 0, { deleted: 3 }), cov('x.io', 0, { failed: 1 })];
+  const hist = [
+    { ...releve('t0'), hostercoverage: avant },
+    { ...releve('t1'), hostercoverage: apres },
+  ];
+  const msg = diag.composeAlerte(evts(hist), hist[1]);
+  assert.match(msg, /Hébergeurs servis non lus : \*\*1\*\*/);
+  assert.match(msg, /Fichiers supprimés chez l'hébergeur \(mort\.io\) : liens morts côté catalogue, rien à corriger, pas de release/);
+  assert.doesNotMatch(msg, /mort\.io[^\n]*extracteur à vérifier/);
+});
+
+test('sans fichier supprimé, le message ne dit rien de tel', () => {
+  const hist = [
+    { ...releve('t0'), hostercoverage: [cov('x.io', 3)] },
+    { ...releve('t1'), hostercoverage: [cov('x.io', 0, { failed: 1 })] },
+  ];
+  assert.doesNotMatch(diag.composeAlerte(evts(hist), hist[1]), /Fichiers supprimés/);
+});
+
+test('relevé ancien sans deleted : la couverture se compare comme avant', () => {
+  assert.equal(diag.supprimeSeulCouverture(cov('x.io', 0, { failed: 3 })), false);
+  const hist = [
+    { ...releve('t0'), hostercoverage: [cov('x.io', 3)] },
+    { ...releve('t1'), hostercoverage: [cov('x.io', 0, { failed: 3 })] },
+  ];
+  const c = evts(hist).filter((x) => x.kind === 'couverture');
+  assert.deepEqual(c.map((x) => x.name), ['x.io']);
+  assert.equal(c[0].echecs, 3);
 });

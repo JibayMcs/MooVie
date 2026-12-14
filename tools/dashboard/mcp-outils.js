@@ -18,11 +18,12 @@ function creeOutils(sondes) {
       description:
         'Latest reading of the Moo-vie source probes: catalogues, hosters, domains, '
         + 'per-language redundancy, hoster coverage, and the actionable alerts (diagnosis '
-        + 'of each flip, in French). hosterStates classifies every hoster in five states, given as '
+        + 'of each flip, in French). hosterStates classifies every hoster in six states, given as '
         + 'etat: vivant (alive), tombe (fell: supported, readable in an earlier reading, not now), '
-        + 'en_panne (supported, never readable in the history), protege (refused on purpose by an '
+        + 'en_panne (supported, never readable in the history), supprime (every unplayable page is a '
+        + '"file not found" page from the hoster: dead links on the catalogue side, not a failure), protege (refused on purpose by an '
         + 'access control), non_pris_en_charge (no extractor). Only tombe and en_panne are failures. '
-        + 'The lists vivant, tombe and en_panne are sorted by name; replies holds protege and '
+        + 'The lists vivant, tombe, en_panne and supprime are sorted by name; replies holds protege and '
         + 'non_pris_en_charge, sorted by links served. Tells whether a reading is running right now.',
       schema: p.objet({}),
       execute: () => sondes.resume(),

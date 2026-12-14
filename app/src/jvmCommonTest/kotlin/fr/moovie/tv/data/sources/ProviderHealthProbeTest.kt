@@ -80,18 +80,27 @@ class ProviderHealthProbeTest {
             ?.trim()?.takeIf { it.isNotEmpty() }
         val sansCle = cleTmdb == null &&
             runCatching { SettingsRepository().tmdbApiKey.first() }.getOrDefault("").isBlank()
-        val catalogues: List<SourceProvider> = ProviderRegistry.all.map { p ->
-            if (p is FrVideoSrcProvider && cleTmdb != null) {
-                FrVideoSrcProvider(ExtractorRegistry.gateway) { m ->
+        // Chaque catalogue est rebâti sur son propre enregistreur d'échecs : la
+        // passerelle est transparente (même requête, même réponse), elle ne compte
+        // que les réponses non réussies, par hôte et par statut.
+        val constructeurs = constructeursParNom()
+        val catalogues: List<Pair<SourceProvider, EnregistreurHttp?>> = ProviderRegistry.all.map { p ->
+            val enregistreur = EnregistreurHttp(ExtractorRegistry.gateway)
+            val rebati: SourceProvider? = if (p is FrVideoSrcProvider && cleTmdb != null) {
+                FrVideoSrcProvider(enregistreur) { m ->
                     TmdbRepository().imdbId(cleTmdb, m is MediaRef.Episode, m.tmdbId)
                 }
             } else {
-                p
+                constructeurs[p.name]?.invoke(enregistreur)
             }
+            if (rebati == null) {
+                println("NON MESURE échecs ${p.name} : catalogue absent de CONSTRUCTEURS_CATALOGUES")
+            }
+            (rebati ?: p) to rebati?.let { enregistreur }
         }
 
         val porte = Semaphore(6)
-        val lignes = catalogues.map { provider ->
+        val lignes = catalogues.map { (provider, enregistreur) ->
             async {
                 porte.withPermit {
                     var liens = 0
@@ -106,7 +115,8 @@ class ProviderHealthProbeTest {
                             langues[cle] = (langues[cle] ?: 0) + 1
                         }
                     }
-                    Ligne(provider.name, titres, liens, langues)
+                    // Sans enregistreur, les échecs n'ont pas été mesurés : null, pas une table vide.
+                    Ligne(provider.name, titres, liens, langues, enregistreur?.resume())
                 }
             }
         }.awaitAll()
@@ -145,7 +155,7 @@ class ProviderHealthProbeTest {
                             if (j > 0) append(',')
                             append("""${ProbeReport.texte(k)}:$v""")
                         }
-                        append("}}")
+                        append("""},"echecs":${l.echecs?.let(::echecsVersJson) ?: "null"}}""")
                     }
                     append("""],"alive":$vivants,"total":${lignes.size}}""")
                 },
@@ -158,5 +168,10 @@ class ProviderHealthProbeTest {
         val titres: Int,
         val liens: Int,
         val langues: Map<String, Int>,
+        /**
+         * hôte -> statut -> nombre de réponses non réussies ; vide si rien n'a échoué,
+         * null si non mesuré (catalogue absent de CONSTRUCTEURS_CATALOGUES).
+         */
+        val echecs: Map<String, Map<String, Int>>?,
     )
 }
