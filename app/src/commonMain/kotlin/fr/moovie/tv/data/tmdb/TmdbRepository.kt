@@ -210,7 +210,7 @@ class TmdbRepository(
         api.tvDetails(id, apiKey, language)
 
     suspend fun season(apiKey: String, id: Int, season: Int): SeasonDetails =
-        api.season(id, season, apiKey, language)
+        relativeEpisodeNumbers(api.season(id, season, apiKey, language))
 
     /**
      * Meilleure bande-annonce d'un titre, langue de l'utilisateur d'abord.
@@ -315,4 +315,24 @@ enum class KeyCheck {
 
     /** Aucune réponse exploitable — réseau, DNS, panne. La clé n'est pas en cause. */
     UNREACHABLE,
+}
+
+/**
+ * Certaines séries (One Piece, la plupart des animés) sont numérotées en
+ * absolu chez TMDB : la saison 2 commence à l'épisode 62. Le reste de l'app
+ * (épisode suivant, reprise, sources) raisonne en numéro relatif à la saison,
+ * donc on ramène la saison à 1..n dès le chargement. Les spéciaux (saison 0)
+ * et les saisons déjà numérotées à partir de 1 sont laissés tels quels.
+ */
+internal fun relativeEpisodeNumbers(details: SeasonDetails): SeasonDetails {
+    if (details.seasonNumber <= 0) return details
+    val first = details.episodes.filter { it.episodeNumber > 0 }.minOfOrNull { it.episodeNumber }
+        ?: return details
+    if (first <= 1) return details
+    val offset = first - 1
+    return details.copy(
+        episodes = details.episodes.map {
+            if (it.episodeNumber > 0) it.copy(episodeNumber = it.episodeNumber - offset) else it
+        },
+    )
 }
