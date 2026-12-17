@@ -102,7 +102,17 @@ class FstreamProvider(
         if (pool.isEmpty()) return null
         // 2) filtre saison (séries), sans repli : la page d'une autre saison ne
         //    contient jamais l'épisode demandé, seulement un épisode homonyme.
-        val pool2 = if (season != null) pool.filter { it.season == null || it.season == season } else pool
+        val parSaison = if (season != null) pool.filter { it.season == null || it.season == season } else pool
+        // 2 bis) une année connue et franchement différente (plus d'un an
+        //    d'écart) désigne une autre œuvre au même titre : « One Piece »
+        //    l'animé (1999) servait la série Netflix (2023) depuis que les séries
+        //    groupées sont lues. Un résultat sans année reste admissible. Les
+        //    films ne sont pas concernés : leur choix ne change pas.
+        val annee = year?.toIntOrNull()?.takeIf { season != null }
+        val pool2 = if (annee == null) parSaison else parSaison.filter { r ->
+            val ry = r.year?.toIntOrNull()
+            ry == null || kotlin.math.abs(ry - annee) <= 1
+        }
         if (pool2.isEmpty()) return null
         // 3) préférence à l'année, sinon premier.
         val choisi = year?.let { y -> pool2.firstOrNull { it.year == y } } ?: pool2.first()
@@ -261,15 +271,23 @@ class FstreamProvider(
         val tableau = runCatching { json.parseToJsonElement(brut) as? JsonArray }.getOrNull()
             ?: return emptyList()
         val propre = SUFFIXE_SERIE.replace(titre, "")
-        val yr = YEAR_PAREN.find(propre)?.groupValues?.get(1)
-        return tableau.mapNotNull { element ->
+        val saisons = tableau.mapNotNull { element ->
             val saison = element as? JsonObject ?: return@mapNotNull null
             val numero = (saison["n"] as? JsonPrimitive)?.intOrNull
                 ?.takeIf { it > 0 } ?: return@mapNotNull null
             val lien = (saison["l"] as? JsonPrimitive)?.contentOrNull
                 ?.takeIf { PAGE_ID.containsMatchIn(it) } ?: return@mapNotNull null
-            SearchResult(propre, lien, yr, numero)
+            numero to lien
         }
+        // L'année de la série se lit d'abord dans le lien d'une saison
+        // (« one-piece-saison-2-2023 ») : elle y est celle de la série, pour
+        // toutes ses saisons. Celle du titre n'est qu'un repli : souvent absente
+        // (« One Piece - série »), parfois fausse (« The Witcher - série (2022) »
+        // pour une série de 2019, relevé du 17/12/2026). Sans année, l'animé
+        // One Piece (1999) recevait la série Netflix (2023).
+        val yr = saisons.firstNotNullOfOrNull { (_, lien) -> ANNEE_LIEN.find(lien)?.groupValues?.get(1) }
+            ?: YEAR_PAREN.find(propre)?.groupValues?.get(1)
+        return saisons.map { (numero, lien) -> SearchResult(propre, lien, yr, numero) }
     }
 
     // --- Lecteurs film --------------------------------------------------------
@@ -479,6 +497,9 @@ class FstreamProvider(
         private val SEASON = Regex("""Saison\s+(\d+)""", RegexOption.IGNORE_CASE)
         private val SEASON_SUFFIX = Regex("""\s*-\s*Saison\s+\d+.*$""", RegexOption.IGNORE_CASE)
         /** Suffixe « - série » d'une entrée groupée, retiré avant le calcul du nom de base. */
+        /** Année en fin de lien de saison groupée : « …-saison-2-2023.html ». */
+        private val ANNEE_LIEN = Regex("""-((?:19|20)\d{2})\.html$""")
+
         private val SUFFIXE_SERIE = Regex("""\s*-\s*s[ée]rie\s*$""", RegexOption.IGNORE_CASE)
         private val PAGE_ID = Regex("""/(\d+)-[^/]+\.html""")
     }

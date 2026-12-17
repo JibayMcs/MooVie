@@ -179,4 +179,55 @@ class FstreamSeriesSearchTest {
         assertEquals("https://cdn.example/ep.m3u8", sources.single().url)
         assertEquals(listOf("$principal/engine/ajax/episodes_p.php?id=170721"), gw.episodes())
     }
+
+    @Test
+    fun `une serie homonyme d'une autre annee n'est jamais servie`() = runTest {
+        // L'animé (1999) absent du catalogue : la série de 2019 au même titre
+        // ne doit pas le remplacer.
+        val gw = passerelle(serieGroupee)
+
+        val sources = fournisseur(gw).sourcesFor(MediaRef.Episode(1, "Serie Exemple", "1999", 1, 1))
+
+        assertTrue(sources.isEmpty())
+        assertTrue(gw.episodes().isEmpty())
+    }
+
+    /** Relevé réel du 17/12/2026 : « One Piece » sert la série Netflix, sans année au titre. */
+    private val onePieceNetflix = """
+        <div class='search-item search-series' data-seasons='[{&quot;n&quot;:1,&quot;l&quot;:&quot;\/15114819-one-piece-saison-1.html&quot;,&quot;p&quot;:&quot;x&quot;},{&quot;n&quot;:2,&quot;l&quot;:&quot;\/15125399-one-piece-saison-2-2023.html&quot;,&quot;p&quot;:&quot;y&quot;}]'><div class='search-info'><div class='search-title'>One Piece - série</div></div></div>
+    """.trimIndent()
+
+    @Test
+    fun `l'anime One Piece ne recoit pas la serie Netflix homonyme`() = runTest {
+        for (saison in 1..2) {
+            val gw = passerelle(onePieceNetflix)
+            val sources = fournisseur(gw).sourcesFor(MediaRef.Episode(37854, "One Piece", "1999", saison, 1))
+            assertTrue(sources.isEmpty(), "saison $saison")
+            assertTrue(gw.episodes().isEmpty(), "saison $saison")
+        }
+    }
+
+    @Test
+    fun `la serie Netflix One Piece est toujours servie`() = runTest {
+        val gw = passerelle(onePieceNetflix)
+
+        val sources = fournisseur(gw).sourcesFor(MediaRef.Episode(111110, "One Piece", "2023", 1, 1))
+
+        assertEquals("https://cdn.example/ep.m3u8", sources.single().url)
+        assertEquals(listOf("$principal/engine/ajax/episodes_p.php?id=15114819"), gw.episodes())
+    }
+
+    @Test
+    fun `une annee fausse dans le titre groupe ne fait pas perdre la serie`() = runTest {
+        // « The Witcher - série (2022) » pour une série de 2019 : le lien fait foi.
+        val witcher = """
+            <div class='search-item search-series' data-seasons='[{&quot;n&quot;:2,&quot;l&quot;:&quot;\/1-the-witcher-saison-2.html&quot;},{&quot;n&quot;:4,&quot;l&quot;:&quot;\/4-the-witcher-saison-4-2019.html&quot;}]'><div class='search-info'><div class='search-title'>The Witcher - série (2022)</div></div></div>
+        """.trimIndent()
+        val gw = passerelle(witcher)
+
+        val sources = fournisseur(gw).sourcesFor(MediaRef.Episode(71912, "The Witcher", "2019", 2, 1))
+
+        assertEquals("https://cdn.example/ep.m3u8", sources.single().url)
+        assertEquals(listOf("$principal/engine/ajax/episodes_p.php?id=1"), gw.episodes())
+    }
 }
