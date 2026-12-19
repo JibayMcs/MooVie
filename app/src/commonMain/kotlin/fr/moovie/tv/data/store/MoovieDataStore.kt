@@ -1,12 +1,10 @@
 package fr.moovie.tv.data.store
 
 import androidx.datastore.core.DataStore
-import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.Preferences
 import fr.moovie.tv.shared.Verrou
 import fr.moovie.tv.shared.avec
-import okio.Path.Companion.toPath
 import kotlin.concurrent.Volatile
 
 /**
@@ -135,9 +133,9 @@ fun preferencesStore(name: String): DataStore<Preferences> = verrou.avec {
         // `createWithPath` et non `create` : cette dernière prend un
         // `java.io.File` et n'existe que sur la JVM. Même fichier, même format,
         // seule l'API d'entrée change.
-        PreferenceDataStoreFactory.createWithPath(
-            produceFile = { moovieDataStoreChemin(name).toPath() },
-        )
+        // Avec un gestionnaire de corruption : un fichier abîmé garde ses
+        // entrées lisibles au lieu de faire planter l'app à chaque lancement.
+        creerMagasinPreferences(name) { moovieDataStoreChemin(name) }
     }
 }
 
@@ -165,6 +163,9 @@ internal fun overrideStores(create: ((String) -> DataStore<Preferences>)?) = ver
     overridden.clear()
 }
 
+/** Vrai quand les magasins sont de vrais fichiers, faux sous [overrideStores]. */
+private fun fichiersReels(): Boolean = verrou.avec { override == null }
+
 /**
  * Efface les données d'un profil supprimé.
  *
@@ -179,11 +180,30 @@ internal fun overrideStores(create: ((String) -> DataStore<Preferences>)?) = ver
  * que DataStore exige. Il reste un fichier vide de quelques octets par profil
  * supprimé : le prix est dérisoire à côté d'un crash.
  */
-suspend fun clearProfileStores(profileId: String) {
+suspend fun clearProfileStores(profileId: String) =
+    viderMagasinsProfil(
+        profileId,
+        magasin = ::preferencesStore,
+        chemin = ::moovieDataStoreChemin,
+        fichiersReels = fichiersReels(),
+    )
+
+/** Corps de [clearProfileStores], avec ses dépendances en paramètres pour les tests. */
+internal suspend fun viderMagasinsProfil(
+    profileId: String,
+    magasin: (String) -> DataStore<Preferences>,
+    chemin: (String) -> String,
+    fichiersReels: Boolean,
+) {
     // Le profil d'origine n'a pas de fichiers à lui : ce sont ceux de
     // l'installation, les vider effacerait l'historique de tout le monde.
     if (profileId == DEFAULT_PROFILE_ID) return
     PROFILE_SCOPED_STORES.forEach { base ->
-        preferencesStore(profileStoreName(base, profileId)).edit { it.clear() }
+        val nom = profileStoreName(base, profileId)
+        magasin(nom).edit { it.clear() }
+        // Les copies `.corrompu-*` gardent des données du profil : elles partent avec lui.
+        // Avec des magasins en mémoire (tests, voir overrideStores) il n'existe aucun
+        // fichier, et le chemin réel n'est pas résolvable hors de l'app.
+        if (fichiersReels) supprimerCopiesCorrompues(chemin(nom))
     }
 }
