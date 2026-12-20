@@ -22,7 +22,7 @@ import kotlin.io.encoding.ExperimentalEncodingApi
  * Une page ment aussi par ce qu'elle laisse traîner : lecteur désactivé dans un
  * commentaire, gabarit d'URL jamais servi. Le HTML brut n'est donc lu que
  * commentaires retirés, et seulement par les motifs **structurés** (`src:`,
- * `file:`, `sources:`). Le motif fourre-tout (« n'importe quelle chaîne en
+ * `file:`, `sources:`, `SRC=`). Le motif fourre-tout (« n'importe quelle chaîne en
  * `.m3u8` ») est réservé au script dé-empaqueté, seul endroit où une URL en
  * clair est forcément celle que le lecteur va charger.
  *
@@ -95,6 +95,18 @@ object PackedJs {
         Regex("""src:\s*["']([^"']+\.m3u8[^"']*)["']"""),
         Regex("""file:\s*["']([^"']+\.m3u8[^"']*)["']"""),
         Regex("""sources:\s*\[\s*\{[^\}]*?["']([^"']+\.m3u8[^"']*)["']"""),
+        // Format relevé le 20/12/2026 sur vidzy : plus d'obfuscation du tout, la
+        // page n'est même pas empaquetée. Le script déclare l'URL dans une variable,
+        // `var C="…",SRC="https:\/\/…\/master.m3u8",ST="…\/stat";`, puis la passe
+        // par référence au lecteur : `p.src({src:SRC,type:"application/x-mpegURL"})`.
+        // `src:SRC` n'est pas une chaîne et l'affectation n'a pas de deux-points :
+        // aucun des motifs ci-dessus ne la voyait. On lit donc l'affectation de la
+        // variable `SRC` elle-même, introduite par `var`/`let`/`const` ou par la
+        // virgule d'une liste de déclarations, ce qui écarte un attribut HTML
+        // `src="…"` ou un `videoSrc=`. Le dé-échappement de `\/` et le rejet du
+        // leurre restent ceux de [normalize].
+        // Sensible à la casse : le format relevé n'écrit que `SRC`.
+        Regex("""(?:\b(?:var|let|const)\s+|,\s*)SRC\s*=\s*["']([^"']+\.m3u8[^"']*)["']"""),
     )
 
     /**

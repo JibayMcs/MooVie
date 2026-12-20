@@ -202,6 +202,48 @@ class PackedJsTest {
         assertEquals(texte, PackedJs.sansCommentaires(texte))
     }
 
+    /**
+     * Format relevé le 20/12/2026 : page non empaquetée, URL en clair affectée à
+     * une variable `SRC` (avec `\/` échappés), passée au lecteur par référence.
+     */
+    @Test
+    fun `lit l URL affectee en clair a la variable SRC`() {
+        val page = File("src/jvmCommonTest/resources/fsvid/vidzy_embed_src_clair_20261220.html").readText()
+        assertEquals(
+            "https://u14.vidzy.org/px/8xx0mtz9p5vy/master.m3u8",
+            PackedJs.findM3u8(page, "https://vidzy.org/embed-8xx0mtz9p5vy.html"),
+        )
+    }
+
+    /** Le nouveau chemin hérite du rejet du leurre. */
+    @Test
+    fun `une variable SRC portant le leurre ne rend rien`() {
+        val page = """<script>var C="x",SRC="https:\/\/s1.fsvid.lol\/troll\/master.m3u8",ST="https:\/\/s1.fsvid.lol\/stat";""" +
+            """p.src({src:SRC,type:"application/x-mpegURL"});</script>"""
+        assertNull(PackedJs.findM3u8(page, "https://vidzy.org/embed-x.html"))
+    }
+
+    @Test
+    fun `une variable SRC hors m3u8 ne rend rien`() {
+        val page = """<script>var C="x",SRC="https:\/\/u14.vidzy.org\/px\/x\/video.mp4",ST="https:\/\/u14.vidzy.org\/px\/x\/stat";""" +
+            """p.src({src:SRC,type:"video/mp4"});</script>"""
+        assertNull(PackedJs.findM3u8(page, "https://vidzy.org/embed-x.html"))
+    }
+
+    /** Seule la variable `SRC` est lue : ni `src` ni `Src` déclarés en minuscules. */
+    @Test
+    fun `une variable src en minuscules n est pas lue`() {
+        val page = """<script>var c="x",src="https:\/\/u14.vidzy.org\/px\/x\/master.m3u8",st="y";</script>"""
+        assertNull(PackedJs.findM3u8(page, "https://vidzy.org/embed-x.html"))
+    }
+
+    /** Un attribut HTML `src` sans déclaration de variable n'est lu par aucun motif sur le HTML brut. */
+    @Test
+    fun `un attribut HTML video src dans le HTML brut ne rend rien`() {
+        val page = """<html><body><video src="https://exemple.test/a/master.m3u8"></video></body></html>"""
+        assertNull(PackedJs.findM3u8(page, "https://exemple.test/e/x"))
+    }
+
     /** Une chaîne `.m3u8` isolée dans le HTML brut n'est attachée à aucun lecteur. */
     @Test
     fun `le motif fourre-tout ne lit pas le HTML brut`() {
