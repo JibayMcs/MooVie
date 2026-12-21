@@ -13,6 +13,8 @@ import kotlin.test.Test
  *
  *     ./gradlew :app:desktopTest --tests '*EpisodeTraceProbeTest*' -Dmoovie.probe=1 \
  *         -Dmoovie.tmdb=31917 -Dmoovie.season=7 -Dmoovie.episode=5
+ *
+ * `MOOVIE_YEAR=2013` dans l'environnement transmet l'année TMDB du titre.
  */
 class EpisodeTraceProbeTest {
 
@@ -24,11 +26,16 @@ class EpisodeTraceProbeTest {
         val episodes = (System.getProperty("moovie.episodes") ?: System.getProperty("moovie.episode") ?: "4,5,6")
             .split(',').mapNotNull { it.trim().toIntOrNull() }
         val titre = System.getProperty("moovie.title") ?: "Pretty Little Liars"
+        // Année de première diffusion TMDB, comme l'envoie DetailsViewModel. Les
+        // catalogues qui confirment un titre par son année (vostfree, adkami) ne
+        // rendent rien sans elle. Variable d'environnement acceptée : la
+        // propriété n'arrive à la JVM de test que si build.gradle.kts la relaie.
+        val annee = System.getProperty("moovie.year") ?: System.getenv("MOOVIE_YEAR")
 
         // -Dmoovie.movie=1 : trace un film (tmdb, titre) au lieu d'un épisode.
         val film = System.getProperty("moovie.movie") != null
         for (episode in if (film) listOf(0) else episodes) {
-            val media: MediaRef = if (film) MediaRef.Movie(tmdb, titre) else MediaRef.Episode(tmdb, titre, null, saison, episode)
+            val media: MediaRef = if (film) MediaRef.Movie(tmdb, titre, annee) else MediaRef.Episode(tmdb, titre, annee, saison, episode)
             println("\n════════ TRACE $titre " + (if (film) "(film" else "S${saison}E$episode (") + "tmdb $tmdb) ════════")
             val seul = System.getProperty("moovie.provider")
             for (p in ProviderRegistry.all.filter { seul == null || it.name == seul }) {
