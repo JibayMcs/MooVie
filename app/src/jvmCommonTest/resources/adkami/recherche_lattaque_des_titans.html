@@ -1,0 +1,1453 @@
+<!DOCTYPE html>
+<html lang="fr" prefix="og: http://ogp.me/ns#">
+<head>
+	<meta charset="UTF-8" />
+	<meta http-equiv="X-UA-Compatible" content="IE=edge" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, shrink-to-fit=no, viewport-fit=cover" />
+	<link rel="icon" type="image/png" href="https://www.adkami.com/image/favicon.png" />
+	<title>Recherche - ADKami</title>
+			<link rel="manifest" href="/manifest.json">
+		<meta name="mobile-web-app-capable" content="yes">
+	<meta name="theme-color" content="#262626" />
+	<meta name="msapplication-nav-status-bar-style" content="#262626" />
+	<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+	<meta name="Description" content="streaming d' Anime , Manga tels que One Piece, Fairy Tail, Beelzebub ..." />
+	<meta name="Keywords" content="anime, manga , streaming, lecture, voir, one piece, beelzebub, another" />
+	<meta property="og:locale" content="fr_FR" />
+	<meta property="og:site_name" content="ADKami" />
+	<meta name="twitter:site" content="@ADKamiOfficiel" />
+	<meta name="twitter:title" content="Recherche - ADKami" />
+	<meta property="og:title" content="Recherche - ADKami" />
+			<meta name="twitter:card" content="summary" />
+		<meta property="og:type" content="website" />
+		<meta property="og:image" content="https://www.adkami.com/favicon2.png" itemprop="thumbnailUrl" />
+		<meta name="twitter:image:src" content="https://www.adkami.com/favicon2.png" />
+	
+	<meta property="og:url" content="https://www.adkami.com/video?search=L%27Attaque+des+Titans" />
+	<meta property="og:description" content="streaming d' Anime , Manga tels que One Piece, Fairy Tail, Beelzebub ..." />
+		<!--[if lt IE 9]>
+	<script src="https://cdnjs.cloudflare.com/ajax/libs/html5shiv/3.7.3/html5shiv.min.js?1530481638"></script>
+	<script type="text/javascript" src="https://cdnjs.cloudflare.com/ajax/libs/livingston-css3-mediaqueries-js/1.0.0/css3-mediaqueries.min.js?1530481638"></script>
+	<![endif]-->
+	<link rel="stylesheet" href="https://www.adkami.com/main.css?1745656244" />
+	<link rel="alternate" type="application/rss+xml" title="ADKami" href="https://www.adkami.com/rss.xml" />
+					<script>
+		// var url = ["h","t","t","p","s",":","/","/","w","w","w",".","a","d","k","a","m","i",".","c","o","m"];
+		// url = url.join('');
+		// if (window.location.href.indexOf(url) < 0)
+		//      document.location.href=url + window.location.pathname + window.location.search;
+	</script>
+	<script type='application/ld+json'>{
+		"@context":"https:\/\/schema.org","@type":"Organization",
+		"url":"https://www.adkami.com","sameAs": "https://www.facebook.com/ADKamiOfficiel",
+		"@id":"https://www.adkami.com/#organization","name":"ADKami.com","logo":"https://www.adkami.com/image/logo.png"}</script>
+		<script async src="https://www.googletagmanager.com/gtag/js?id=UA-28025168-2"></script>
+		<script>
+	window.dataLayer = window.dataLayer || [];
+	function gtag(){dataLayer.push(arguments);}
+	gtag('js', new Date());
+
+		gtag('config', 'UA-28025168-2');
+		</script>
+		<script async src='https://www.google-analytics.com/analytics.js'></script>
+
+
+</head>
+<body class=""> <!-- tm-red -->
+	<div id="modal">
+		<div class="background-modal"></div>
+		<div class="modal-body">
+			<button class="btn close">✖ fermer</button>
+			<div class="content"></div>
+		</div>
+	</div>
+
+	<header class="toolbar">
+		<div id="nav-mobile"><i class="nav-icon"></i></div>
+		<a href="https://www.adkami.com"><div id="logo">ADKami</div></a>
+		<div id="beelzebub"></div>
+			<div id="login">
+		<span class="link activebox dropdown" data-for="login-login">Connexion</span>
+		<form id="login-login" action="https://www.adkami.com/login?q=%2Fvideo" method="post" class="connection dropdown-content">
+			<!-- <h2>Connection</h2> -->
+			<input type="text" name="pseudo" value="" placeholder="pseudo">
+			<input type="password" name="password" value="" placeholder="password">
+			<input type="hidden" name="token_connection" value="MTc5Nzg1ODg4NmhVdW5xR1NlcFhTNnM2b294cm9zT3E1cm5CSUt0ZVBz">
+			<p>
+				<label for="autologin">Connexion Automatique</label>
+				<input id="autologin" type="checkbox" name="auto">		    	
+			</p>
+			<button>Connexion</button>
+
+			<a href="https://www.adkami.com/register">Inscription</a>
+			<button style="display:none" id="webauthn-login">Webauthn</button>
+		</form>
+	</div>
+		<nav>
+			<form action="https://www.adkami.com/video" method="get">
+				<input id="search-header2" type="search" name="search" placeholder="Recherche">
+				<button type="submit"><i class="icon-search"></i></button>
+			</form>
+						<a  href="https://www.adkami.com">Accueil</a>
+			<a  href="https://www.adkami.com/anime">Anime</a>
+			<a  href="https://hentai.adkami.com/hentai-streaming">Hentai</a>
+			<a  href="https://www.adkami.com/drama-streaming">Drama</a>
+			<a  style="color: #ff9b9b;" href="https://www.adkami.com/agenda">Agenda</a>
+			<!-- <a  href="https://www.adkami.com/dessin">Dessin</a> -->
+			<!-- <a  href="https://www.adkami.com/manga/accueil">Manga</a> -->
+			<a  href="https://www.adkami.com/club">Club</a>
+			<span class="nav-plus">
+				<a  class="dropdown"  id="plus-button-header" data-for="info-plus-head">+ plus</a>
+				<span id="info-plus-head" class="dropdown-menu2 dropdown-content">
+					<a  href="https://www.adkami.com/flux">Flux</a>
+					<a  href="https://www.adkami.com/team">Team</a>
+					<a  href="https://www.adkami.com/anime/season">Saison</a>
+				</span>
+			</span>
+
+			<form class="mobile-hide" action="https://www.adkami.com/video" method="get">
+				<input id="search-header" type="search" name="search" placeholder="Recherche" autocomplete="off">
+				<button type="submit"><i class="icon-search"></i></button>
+				<div id="search-header-content"></div>
+			</form>
+		</nav>
+	</header>
+
+<div id="body">
+
+
+<section class="row">
+	<div class="col-12 col-l-9">
+		<div class="col-12 bloc">
+		<h1 class="title">Rechercher (2)</h1>
+			<form action="https://www.adkami.com/video" method="GET" id="form-search-video">
+	<div class="video-search">
+		<input class="search-input" type="search" class="form-control" placeholder="Titre" name="search" value="L&#039;Attaque des Titans">
+	</div>
+
+	<button type="submit" class="video-search-button pointer">Rechercher</button>
+	<span class="link spoil-nav" data-for="search-advenced"><span class="open">recherche avancée</span><span class="close">recherche avancée</span></span>
+	
+	<div  class="search-advenced spoil-panel" id="search-advenced">
+		<div class="form-checkbox col-12">
+							<div class="checkbox">
+					<input type="checkbox" 					name="genres[]" id="genre-1" title="" value="1">						
+					<label  for="genre-1">Action</label>
+				</div>
+							<div class="checkbox">
+					<input type="checkbox" 					name="genres[]" id="genre-3" title="" value="3">						
+					<label  for="genre-3">Amitié</label>
+				</div>
+							<div class="checkbox">
+					<input type="checkbox" 					name="genres[]" id="genre-2" title="" value="2">						
+					<label  for="genre-2">Aventure</label>
+				</div>
+							<div class="checkbox">
+					<input type="checkbox" 					name="genres[]" id="genre-4" title="" value="4">						
+					<label  for="genre-4">Combat</label>
+				</div>
+							<div class="checkbox">
+					<input type="checkbox" 					name="genres[]" id="genre-5" title="" value="5">						
+					<label  for="genre-5">Comédie</label>
+				</div>
+							<div class="checkbox">
+					<input type="checkbox" 					name="genres[]" id="genre-6" title="" value="6">						
+					<label  for="genre-6">Contes &amp; Récits</label>
+				</div>
+							<div class="checkbox">
+					<input type="checkbox" 					name="genres[]" id="genre-7" title="" value="7">						
+					<label  for="genre-7">Cyber &amp; Mecha</label>
+				</div>
+							<div class="checkbox">
+					<input type="checkbox" 					name="genres[]" id="genre-8" title="" value="8">						
+					<label  for="genre-8">Dark Fantasy</label>
+				</div>
+							<div class="checkbox">
+					<input type="checkbox" 					name="genres[]" id="genre-9" title="" value="9">						
+					<label  for="genre-9">Drame</label>
+				</div>
+							<div class="checkbox">
+					<input type="checkbox" 					name="genres[]" id="genre-10" title="" value="10">						
+					<label  for="genre-10">Ecchi</label>
+				</div>
+							<div class="checkbox">
+					<input type="checkbox" 					name="genres[]" id="genre-11" title="" value="11">						
+					<label  for="genre-11">Educatif</label>
+				</div>
+							<div class="checkbox">
+					<input type="checkbox" 					name="genres[]" id="genre-12" title="" value="12">						
+					<label  for="genre-12">Énigme &amp; Policier</label>
+				</div>
+							<div class="checkbox">
+					<input type="checkbox" 					name="genres[]" id="genre-13" title="" value="13">						
+					<label  for="genre-13">Épique &amp; Héroique</label>
+				</div>
+							<div class="checkbox">
+					<input type="checkbox" 					name="genres[]" id="genre-14" title="" value="14">						
+					<label  for="genre-14">Espace &amp; Sci-Fiction</label>
+				</div>
+							<div class="checkbox">
+					<input type="checkbox" 					name="genres[]" id="genre-15" title="" value="15">						
+					<label  for="genre-15">Familial &amp; Jeunesse</label>
+				</div>
+							<div class="checkbox">
+					<input type="checkbox" 					name="genres[]" id="genre-16" title="" value="16">						
+					<label  for="genre-16">Fantastique &amp; Mythe</label>
+				</div>
+							<div class="checkbox">
+					<input type="checkbox" 					name="genres[]" id="genre-30" title="" value="30">						
+					<label  for="genre-30">Fantasy</label>
+				</div>
+							<div class="checkbox">
+					<input type="checkbox" 					name="genres[]" id="genre-39" title="" value="39">						
+					<label  for="genre-39">Gastronomie</label>
+				</div>
+							<div class="checkbox">
+					<input type="checkbox" 					name="genres[]" id="genre-61" title="" value="61">						
+					<label  for="genre-61">Gender Bender</label>
+				</div>
+							<div class="checkbox">
+					<input type="checkbox" 					name="genres[]" id="genre-32" title="" value="32">						
+					<label  for="genre-32">Harem</label>
+				</div>
+							<div class="checkbox">
+					<input type="checkbox" 					name="genres[]" id="genre-18" title="" value="18">						
+					<label  for="genre-18">Historique</label>
+				</div>
+							<div class="checkbox">
+					<input type="checkbox" 					name="genres[]" id="genre-19" title="" value="19">						
+					<label  for="genre-19">Horreur</label>
+				</div>
+							<div class="checkbox">
+					<input type="checkbox" 					name="genres[]" id="genre-38" title="" value="38">						
+					<label  for="genre-38">Idols</label>
+				</div>
+							<div class="checkbox">
+					<input type="checkbox" 					name="genres[]" id="genre-36" title="" value="36">						
+					<label  for="genre-36">Inceste</label>
+				</div>
+							<div class="checkbox">
+					<input type="checkbox" 					name="genres[]" id="genre-20" title="" value="20">						
+					<label  for="genre-20">Magical Girl</label>
+				</div>
+							<div class="checkbox">
+					<input type="checkbox" 					name="genres[]" id="genre-26" title="" value="26">						
+					<label  for="genre-26">Mature</label>
+				</div>
+							<div class="checkbox">
+					<input type="checkbox" 					name="genres[]" id="genre-25" title="" value="25">						
+					<label  for="genre-25">Moe</label>
+				</div>
+							<div class="checkbox">
+					<input type="checkbox" 					name="genres[]" id="genre-71" title="" value="71">						
+					<label  for="genre-71">Monster Girl</label>
+				</div>
+							<div class="checkbox">
+					<input type="checkbox" 					name="genres[]" id="genre-21" title="" value="21">						
+					<label  for="genre-21">Musical</label>
+				</div>
+							<div class="checkbox">
+					<input type="checkbox" 					name="genres[]" id="genre-31" title="" value="31">						
+					<label  for="genre-31">Mystère</label>
+				</div>
+							<div class="checkbox">
+					<input type="checkbox" 					name="genres[]" id="genre-22" title="" value="22">						
+					<label  for="genre-22">Psychologique</label>
+				</div>
+							<div class="checkbox">
+					<input type="checkbox" 					name="genres[]" id="genre-34" title="" value="34">						
+					<label  for="genre-34">Romance</label>
+				</div>
+							<div class="checkbox">
+					<input type="checkbox" 					name="genres[]" id="genre-29" title="" value="29">						
+					<label  for="genre-29">School Life</label>
+				</div>
+							<div class="checkbox">
+					<input type="checkbox" 					name="genres[]" id="genre-23" title="" value="23">						
+					<label  for="genre-23">Sport</label>
+				</div>
+							<div class="checkbox">
+					<input type="checkbox" 					name="genres[]" id="genre-33" title="" value="33">						
+					<label  for="genre-33">Surnaturel</label>
+				</div>
+							<div class="checkbox">
+					<input type="checkbox" 					name="genres[]" id="genre-40" title="" value="40">						
+					<label  for="genre-40">Survival Game</label>
+				</div>
+							<div class="checkbox">
+					<input type="checkbox" 					name="genres[]" id="genre-35" title="" value="35">						
+					<label  for="genre-35">Thriller</label>
+				</div>
+							<div class="checkbox">
+					<input type="checkbox" 					name="genres[]" id="genre-41" title="" value="41">						
+					<label  for="genre-41">Tokusatsu</label>
+				</div>
+							<div class="checkbox">
+					<input type="checkbox" 					name="genres[]" id="genre-24" title="" value="24">						
+					<label  for="genre-24">Tranche de vie</label>
+				</div>
+							<div class="checkbox">
+					<input type="checkbox" 					name="genres[]" id="genre-37" title="" value="37">						
+					<label  for="genre-37">Triangle Amoureux</label>
+				</div>
+							<div class="checkbox">
+					<input type="checkbox" 					name="genres[]" id="genre-27" title="" value="27">						
+					<label  for="genre-27">Yaoi</label>
+				</div>
+							<div class="checkbox">
+					<input type="checkbox" 					name="genres[]" id="genre-28" title="" value="28">						
+					<label  for="genre-28">Yuri</label>
+				</div>
+							<div class="checkbox">
+					<input type="checkbox" 					name="genres[]" id="genre-70" title="" value="70">						
+					<label  for="genre-70">Gyaru</label>
+				</div>
+							<div class="checkbox">
+					<input type="checkbox" 					name="genres[]" id="genre-42" title="" value="42">						
+					<label  for="genre-42">Isekai</label>
+				</div>
+							<div class="checkbox">
+					<input type="checkbox" 					name="genres[]" id="genre-43" title="" value="43">						
+					<label  for="genre-43">Magie</label>
+				</div>
+					</div>
+
+		<div class="form-groupe col-12">
+			<label for="f-note">Note</label>
+			<select name="n" id="f-note">
+				<option value="">min <= note</option>
+																				<option  value="10">(>=10) Chef-d'oeuvre</option>
+																<option  value="9">(>=9) Énorme</option>
+																<option  value="8">(>=8) Très bon</option>
+																<option  value="7">(>=7) Bon</option>
+																<option  value="6">(>=6) Bien</option>
+																<option  value="5">(>=5) Moyenne</option>
+																<option  value="4">(>=4) Mauvais</option>
+																<option  value="3">(>=3) Très mauvais</option>
+																<option  value="2">(>=2) Horrible</option>
+																<option  value="1">(>=1) Épouvantable</option>
+											</select>
+			<select name="n2" id="f-note">
+				<option value="10">(<= 10) Chef-d'oeuvre</option>
+																												<option  value="9">(<=9) Énorme</option>
+																<option  value="8">(<=8) Très bon</option>
+																<option  value="7">(<=7) Bon</option>
+																<option  value="6">(<=6) Bien</option>
+																<option  value="5">(<=5) Moyenne</option>
+																<option  value="4">(<=4) Mauvais</option>
+																<option  value="3">(<=3) Très mauvais</option>
+																<option  value="2">(<=2) Horrible</option>
+																<option  value="1">(<=1) Épouvantable</option>
+											</select>
+		</div>
+
+		<div class="form-groupe col-12">
+			<label for="f-type">Type</label>
+			<select name="t" id="f-type">
+				<option value="">tout (anime, serie tv, ...)</option>
+								<option  value="0">Anime</option>
+								<option  value="1">Série TV</option>
+								<option  value="2">Dessin Animée</option>
+								<option  value="3">Manga (scan)</option>
+								<option  value="4">Hentai</option>
+								<option  value="5">Drama</option>
+							</select>
+		</div>
+
+		<div class="form-groupe col-12">
+			<label for="f-status">Statut</label>
+			<select name="s" id="f-status">
+				<option value="">tout (en cours, terminé)</option>
+								<option  value="1">En cours</option>
+								<option  value="2">Terminée</option>
+								<option  value="3">Abandonée</option>
+							</select>
+		</div>
+
+		<div class="form-groupe col-12">
+			<label for="f-genre">Genre</label>
+			<select name="g" id="f-genre">
+				<option value="">tout (shonen, shojo, ...)</option>
+								<option  value="1">Shonen</option>
+								<option  value="2">Shojo</option>
+								<option  value="3">Seinen</option>
+								<option  value="4">Josei</option>
+								<option  value="5">Hentai</option>
+								<option  value="6">Yaoi</option>
+								<option  value="7">Yuri</option>
+							</select>
+		</div>
+
+		<div class="form-groupe col-12">
+			<label for="f-pays">Pays</label>
+			<select name="p" id="f-pays">
+				<option  value="">Tous (Japon, Chine, ...)</option>
+								<option  value="0">Inconnue</option>
+								<option  value="1">Japon</option>
+								<option  value="2">Chine</option>
+								<option  value="3">Corée</option>
+								<option  value="4">France</option>
+								<option  value="5">Etats-unis</option>
+								<option  value="6">Taïwan</option>
+								<option  value="7">Thaïlande</option>
+							</select>
+		</div>
+
+		<div class="form-groupe col-12">
+			<label for="f-order">Trie</label>
+			<select name="order" id="f-order">
+				<option  value="0">Alphabetique</option>
+				<option   value="1">Note</option>
+				<option    value="2">Nombre de votants</option>
+				<option    value="3">Popularité</option>
+			</select>
+		</div>
+
+		<div class="form-groupe col-12">
+			<label for="f-nbepisode" title="Nombre d'épisode">Episode</label>
+			<select name="e" id="f-nbepisode">
+				<option  value="">Tous (1, +∞)</option>
+				<option   value="1">Peu [1, 13]</option>
+				<option    value="2">Normal [14, 26]</option>
+				<option    value="3">Beaucoup [27, +∞[</option>
+			</select>
+		</div>
+
+		
+		<div class="form-groupe col-12">
+			<label for="f-date">Date</label>
+			<input id="f-date" placeholder="1990 <= x" type="number" name="d1" value="" min="1900" max="<= 2026">
+			<input id="f-datemax" placeholder="x <= 2026" type="number" name="d2" value="" min="1900" max="2026">
+		</div>
+
+		
+		<div class="form-groupe col-12">
+			<label for="f-version">VF</label>
+			<input  value="1" type="checkbox" name="v" id="f-version">
+		</div>
+
+		<div class="form-groupe col-12">
+			<label for="f-qualite">Qualité</label>
+			<select name="q" id="f-qualite">
+				<option value="">Tout (NC, BD)</option>
+				<option value="1" >Non censuré (NC)</option>
+				<option value="2" >Blu-ray (BD)</option>
+			</select>
+		</div>
+
+	</div>
+
+</form>
+<script>
+window.onload = function() {
+var $id = document.getElementById('form-search-video');if ($id) {var els = $id.getElementsByTagName('select');
+for (var i=0; i < els.length; i++) {els[i].onchange = function() {
+this.style.backgroundColor = (this.selectedIndex != 0) ? '#f1a2a2' : null;}
+if (els[i].selectedIndex != 0) els[i].style.backgroundColor = '#f1a2a2';}
+els = ['f-date', 'f-datemax'];for (var i=0; i < els.length; i++) {
+var el =document.getElementById(els[i]);if (el) {
+el.onchange = function() {this.style.backgroundColor = (this.value != '') ? '#f1a2a2' : null;}
+if (el.value != '') el.style.backgroundColor = '#f1a2a2';}}}}
+</script>
+		</div>
+		<div class="col-12 bloc">
+			
+
+<div class="col-12">
+
+	<div>
+		<div class="pagination"><button class='actuel'>1</button></div>		<div style="float:right;padding: 0 4px 0 0px;">
+			<div class="view-style2">
+				<label class="active" title="cover vue" data-name="">
+					<i class="fiche-list-icon2">
+						<span></span>
+						<span></span>
+						<span></span>
+					</i>
+				</label>
+				<label  title="vue liste" data-name="1">
+					<i class="fiche-list-icon">
+						<span></span>
+						<span></span>
+					</i>
+				</label>
+			</div>
+		</div>
+	</div>
+
+			<div class="lettre-pagination">
+			<a href="https://www.adkami.com/video?search=L%27Attaque+des+Titans&n=&n2=10&g=&s=&v=&t=&p=&order=&d1=&d2=&e=&m=&q=">Tous</a>
+			<a href="https://www.adkami.com/video?search=L%27Attaque+des+Titans&n=&n2=10&g=&s=&v=&t=&p=&order=&d1=&d2=&e=&m=&q=&l=A">A</a><a href="https://www.adkami.com/video?search=L%27Attaque+des+Titans&n=&n2=10&g=&s=&v=&t=&p=&order=&d1=&d2=&e=&m=&q=&l=B">B</a><a href="https://www.adkami.com/video?search=L%27Attaque+des+Titans&n=&n2=10&g=&s=&v=&t=&p=&order=&d1=&d2=&e=&m=&q=&l=C">C</a><a href="https://www.adkami.com/video?search=L%27Attaque+des+Titans&n=&n2=10&g=&s=&v=&t=&p=&order=&d1=&d2=&e=&m=&q=&l=D">D</a><a href="https://www.adkami.com/video?search=L%27Attaque+des+Titans&n=&n2=10&g=&s=&v=&t=&p=&order=&d1=&d2=&e=&m=&q=&l=E">E</a><a href="https://www.adkami.com/video?search=L%27Attaque+des+Titans&n=&n2=10&g=&s=&v=&t=&p=&order=&d1=&d2=&e=&m=&q=&l=F">F</a><a href="https://www.adkami.com/video?search=L%27Attaque+des+Titans&n=&n2=10&g=&s=&v=&t=&p=&order=&d1=&d2=&e=&m=&q=&l=G">G</a><a href="https://www.adkami.com/video?search=L%27Attaque+des+Titans&n=&n2=10&g=&s=&v=&t=&p=&order=&d1=&d2=&e=&m=&q=&l=H">H</a><a href="https://www.adkami.com/video?search=L%27Attaque+des+Titans&n=&n2=10&g=&s=&v=&t=&p=&order=&d1=&d2=&e=&m=&q=&l=I">I</a><a href="https://www.adkami.com/video?search=L%27Attaque+des+Titans&n=&n2=10&g=&s=&v=&t=&p=&order=&d1=&d2=&e=&m=&q=&l=J">J</a><a href="https://www.adkami.com/video?search=L%27Attaque+des+Titans&n=&n2=10&g=&s=&v=&t=&p=&order=&d1=&d2=&e=&m=&q=&l=K">K</a><a href="https://www.adkami.com/video?search=L%27Attaque+des+Titans&n=&n2=10&g=&s=&v=&t=&p=&order=&d1=&d2=&e=&m=&q=&l=L">L</a><a href="https://www.adkami.com/video?search=L%27Attaque+des+Titans&n=&n2=10&g=&s=&v=&t=&p=&order=&d1=&d2=&e=&m=&q=&l=M">M</a><a href="https://www.adkami.com/video?search=L%27Attaque+des+Titans&n=&n2=10&g=&s=&v=&t=&p=&order=&d1=&d2=&e=&m=&q=&l=N">N</a><a href="https://www.adkami.com/video?search=L%27Attaque+des+Titans&n=&n2=10&g=&s=&v=&t=&p=&order=&d1=&d2=&e=&m=&q=&l=O">O</a><a href="https://www.adkami.com/video?search=L%27Attaque+des+Titans&n=&n2=10&g=&s=&v=&t=&p=&order=&d1=&d2=&e=&m=&q=&l=P">P</a><a href="https://www.adkami.com/video?search=L%27Attaque+des+Titans&n=&n2=10&g=&s=&v=&t=&p=&order=&d1=&d2=&e=&m=&q=&l=Q">Q</a><a href="https://www.adkami.com/video?search=L%27Attaque+des+Titans&n=&n2=10&g=&s=&v=&t=&p=&order=&d1=&d2=&e=&m=&q=&l=R">R</a><a href="https://www.adkami.com/video?search=L%27Attaque+des+Titans&n=&n2=10&g=&s=&v=&t=&p=&order=&d1=&d2=&e=&m=&q=&l=S">S</a><a href="https://www.adkami.com/video?search=L%27Attaque+des+Titans&n=&n2=10&g=&s=&v=&t=&p=&order=&d1=&d2=&e=&m=&q=&l=T">T</a><a href="https://www.adkami.com/video?search=L%27Attaque+des+Titans&n=&n2=10&g=&s=&v=&t=&p=&order=&d1=&d2=&e=&m=&q=&l=U">U</a><a href="https://www.adkami.com/video?search=L%27Attaque+des+Titans&n=&n2=10&g=&s=&v=&t=&p=&order=&d1=&d2=&e=&m=&q=&l=V">V</a><a href="https://www.adkami.com/video?search=L%27Attaque+des+Titans&n=&n2=10&g=&s=&v=&t=&p=&order=&d1=&d2=&e=&m=&q=&l=W">W</a><a href="https://www.adkami.com/video?search=L%27Attaque+des+Titans&n=&n2=10&g=&s=&v=&t=&p=&order=&d1=&d2=&e=&m=&q=&l=X">X</a><a href="https://www.adkami.com/video?search=L%27Attaque+des+Titans&n=&n2=10&g=&s=&v=&t=&p=&order=&d1=&d2=&e=&m=&q=&l=Y">Y</a><a href="https://www.adkami.com/video?search=L%27Attaque+des+Titans&n=&n2=10&g=&s=&v=&t=&p=&order=&d1=&d2=&e=&m=&q=&l=Z">Z</a>		</div>
+	
+
+	<div id="s" class="video-item-list-days"><h5>Lettre s</h5></div>	<div class="video-item-list">
+				<span class="age16" title="l'age est +16"></span>
+		<span class="Shonen" title="Shonen"></span>
+					  	<span class="Terminer" title="Terminé"></span>
+		  	
+		<a href="https://www.adkami.com/anime/631">
+			<img class="image lazy" width="100" height="40" name="miniature Shingeki no Kyojin" data-original="https://image.adkami.com/mini/631.jpg">
+		</a>
+		<span class="top">
+			<a href="https://www.adkami.com/anime/631">
+				<span class="title">Shingeki no Kyojin</span>
+			</a>
+			<span class="episode">nombre d'épisode 87 
+			</span>
+			<a  class="team"></a>
+		</span>
+		<span class="info">Première parution en 2013</span>
+	</div>
+		<div class="video-item-list">
+				<span class="age0" title="l'age est +0"></span>
+		<span class="Shonen" title="Shonen"></span>
+					  	<span class="Terminer" title="Terminé"></span>
+		  	
+		<a href="https://www.adkami.com/anime/1592">
+			<img class="image lazy" width="100" height="40" name="miniature Shingeki! Kyojin Chuugakkou" data-original="https://image.adkami.com/mini/1592.jpg?=1443897200">
+		</a>
+		<span class="top">
+			<a href="https://www.adkami.com/anime/1592">
+				<span class="title">Shingeki! Kyojin Chuugakkou</span>
+			</a>
+			<span class="episode">nombre d'épisode 12 
+			</span>
+			<a  class="team"></a>
+		</span>
+		<span class="info">Première parution en 2015</span>
+	</div>
+</div>
+
+
+<div class="pagination"><button class='actuel'>1</button></div>		</div>
+	</div>
+
+
+	<div class="col-12 col-l-3" id="col-d">
+		
+
+<div class="col-12">
+		<div class="col-12 fiche-info bloc">
+		<h3 class="compact">Série Aléatoire</h3>
+												<a href="https://www.adkami.com/anime/2376">
+					<h4>Monster Sonic! D&apos;Artagnan no Idol Sengen</h4>
+					<img alt="Monster Sonic! D&apos;Artagnan no Idol Sengen" src="https://image.adkami.com/mini/2376.jpg?1504967314" />
+				</a>
+				<h4>Monster Sonic! D&apos;Artagnyan&apos;s Rise to Fame / Mon-Soni! D&apos;Artagnan no Idol Sengen / MSonic! / Monster Sonic! / Monster Strike : MSonic! / モンソニ! ダルタニャンのアイドル宣言</h4>
+				<div class="row">
+					<p class="row description justify">
+						C&apos;est en allant à Tokyo que D&apos;Artagnyan a la révélation de sa vie en voyant Lucy, brillant dans un parc qu&apos;elle hante. Depuis ce jour, D&apos;Artagnyan est dans un état d&apos;excitation constante, même quand e...
+					</p>
+				</div>
+						</div>
+	</div>
+
+	<div class="lastfiche col-6 col-l-6 bloc">
+		<h3>Derniers Animes</h3>
+							<a class="" href="https://www.adkami.com/anime/6267">
+				<h5>Oomuro-ke</h5>
+				<p style="background-image: url(https://image.adkami.com/mini/6267.jpg?1797015404);"></p>
+			</a>
+					<a class="" href="https://www.adkami.com/anime/6262">
+				<h5>Mugen no Ryvius</h5>
+				<p style="background-image: url(https://image.adkami.com/mini/6262.jpg?1796509641);"></p>
+			</a>
+					<a class="" href="https://www.adkami.com/anime/6261">
+				<h5>Fool Night</h5>
+				<p style="background-image: url(https://image.adkami.com/mini/6261.jpg?1795782404);"></p>
+			</a>
+			</div>
+
+	<div class="lastfiche col-6 col-l-6 bloc">
+		<h3>Dernières Séries</h3>
+							<a class="" href="https://www.adkami.com/drama/6259">
+				<h5>Mushishi (Film Live)</h5>
+				<p style="background-image: url(https://image.adkami.com/mini/6259.jpg?1795635126);"></p>
+			</a>
+					<a class="" href="https://www.adkami.com/drama/6068">
+				<h5>Youkai Ningen Bem</h5>
+				<p style="background-image: url(https://image.adkami.com/mini/6068.jpg?1779396360);"></p>
+			</a>
+					<a class="" href="https://www.adkami.com/drama/6058">
+				<h5>Whispers of Fate (Drama)</h5>
+				<p style="background-image: url(https://image.adkami.com/mini/6058.jpg?1777462557);"></p>
+			</a>
+			</div>
+
+	
+<div class="col-12 col-xl-12 bloc">
+	<a href="https://www.adkami.com/news"><h3 class="compact">Actualités</h3></a>
+	
+	<div class="news-block scroll-perso petit">
+								<div class="row">
+						<a title="Actualités" class="col-12 col-l-6 " href="https://www.adkami.com/club/b/7880">
+								<span  class="image" style="background-image:url('https://cdn2.adkami.com/image?url=https://www.nautiljon.com/images/breves/00/84/medium/un_nouveau_teaser_pour_l_anime_chainsaw_man_-_assassins_arc_21948.webp?1797748854');"></span>
+								
+				<span class="block-left">
+					<p>Un nouveau teaser pour l&apos;anime Chainsaw Man - Assassins Arc</p>
+					<div>
+						<span class="bottom-line">
+							<span class="name">Fenrir</span>
+							<span class="counter">4 💬</span>
+						</span>
+					</div>
+				</span>
+			</a>
+						<a title="Actualités" class="col-12 col-l-6 " href="https://www.adkami.com/club/b/7879">
+								<span  class="image" style="background-image:url('https://cdn2.adkami.com/image?url=https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcT5otS4BPtzkKYS4mOjoKxuTXieu3ulYiknR8_kbyrxAJJH875s-ou17G6d&amp;s=10');"></span>
+								
+				<span class="block-left">
+					<p>L’anime Gokigenyo Ikkyoku Ikaga?, en Teaser Vidéo</p>
+					<div>
+						<span class="bottom-line">
+							<span class="name">Fenrir</span>
+							<span class="counter">1 💬</span>
+						</span>
+					</div>
+				</span>
+			</a>
+						<a title="Actualités" class="col-12 col-l-6 " href="https://www.adkami.com/club/b/7878">
+								<span  class="image" style="background-image:url('https://cdn2.adkami.com/image?url=https://www.nautiljon.com/images/breves/00/94/medium/le_film_d_animation_dandadan_annonce_21949.webp?1797750611');"></span>
+								
+				<span class="block-left">
+					<p>Le film d&apos;animation Dandadan annoncé</p>
+					<div>
+						<span class="bottom-line">
+							<span class="name">Fenrir</span>
+							<span class="counter">4 💬</span>
+						</span>
+					</div>
+				</span>
+			</a>
+						<a title="Actualités" class="col-12 col-l-6 " href="https://www.adkami.com/club/b/7877">
+								<span  class="image" style="background-image:url('https://cdn2.adkami.com/image?url=https://www.nautiljon.com/images/breves/00/05/medium/la_saison_3_de_dandadan_prevue_pour_juillet_2027_21950.webp?1797751337');"></span>
+								
+				<span class="block-left">
+					<p>La saison 3 de Dandadan prévue pour juillet 2027</p>
+					<div>
+						<span class="bottom-line">
+							<span class="name">Fenrir</span>
+							<span class="counter">2 💬</span>
+						</span>
+					</div>
+				</span>
+			</a>
+						<a title="Actualités" class="col-12 col-l-6 " href="https://www.adkami.com/club/b/7876">
+								<span  class="image" style="background-image:url('https://cdn2.adkami.com/image?url=https://www.nautiljon.com/images/breves/00/74/medium/un_cinquieme_film_pour_my_hero_academia_21947.webp?1797731139');"></span>
+								
+				<span class="block-left">
+					<p>Un cinquième film d&apos;animation pour My Hero Academia</p>
+					<div>
+						<span class="bottom-line">
+							<span class="name">Fenrir</span>
+							<span class="counter">1 💬</span>
+						</span>
+					</div>
+				</span>
+			</a>
+						<a title="Actualités" class="col-12 col-l-6 " href="https://www.adkami.com/club/b/7875">
+								<span  class="image" style="background-image:url('https://cdn2.adkami.com/image?url=https://www.nautiljon.com/images/breves/00/64/medium/l_anime_futsuu_no_keion-bu_se_devoile_au_jump_festa_2027_21946.webp?1797730739');"></span>
+								
+				<span class="block-left">
+					<p>L&apos;anime Futsuu no Keion-bu se dévoile au Jump Festa 2027</p>
+					<div>
+						<span class="bottom-line">
+							<span class="name">Fenrir</span>
+							<span class="counter">0 💬</span>
+						</span>
+					</div>
+				</span>
+			</a>
+						<a title="Actualités" class="col-12 col-l-6 " href="https://www.adkami.com/club/b/7874">
+								<span  class="image" style="background-image:url('https://cdn2.adkami.com/image?url=https://media.cdnws.com/_i/147053/35879/123/82/world-trigger-reboot-1st-season-visuel-officiel.jpeg');"></span>
+								
+				<span class="block-left">
+					<p>Le nouvel anime World Trigger 1st Season, en Annonce Vidéo</p>
+					<div>
+						<span class="bottom-line">
+							<span class="name">Fenrir</span>
+							<span class="counter">6 💬</span>
+						</span>
+					</div>
+				</span>
+			</a>
+						<a title="Actualités" class="col-12 col-l-6 " href="https://www.adkami.com/club/b/7873">
+								<span  class="image" style="background-image:url('https://cdn2.adkami.com/image?url=https://www.nautiljon.com/images/breves/00/44/medium/une_premiere_video_promotionnelle_pour_la_saison_4_de_l_anime_jujutsu_kaisen_21944.webp?1797676625');"></span>
+								
+				<span class="block-left">
+					<p>Une première pv pour la saison 4 de l&apos;anime Jujutsu Kaisen</p>
+					<div>
+						<span class="bottom-line">
+							<span class="name">Fenrir</span>
+							<span class="counter">2 💬</span>
+						</span>
+					</div>
+				</span>
+			</a>
+						<a title="Actualités" class="col-12 col-l-6 " href="https://www.adkami.com/club/b/7872">
+								<span  class="image" style="background-image:url('https://cdn2.adkami.com/image?url=https://www.nautiljon.com/images/breves/00/34/medium/un_premier_teaser_pour_l_anime_nue_s_exorcist_21943.webp?1797675903');"></span>
+								
+				<span class="block-left">
+					<p>Un premier teaser pour l&apos;anime Nue&apos;s Exorcist</p>
+					<div>
+						<span class="bottom-line">
+							<span class="name">Fenrir</span>
+							<span class="counter">5 💬</span>
+						</span>
+					</div>
+				</span>
+			</a>
+						<a title="Actualités" class="col-12 col-l-6 " href="https://www.adkami.com/club/b/7871">
+								<span  class="image" style="background-image:url('https://cdn2.adkami.com/image?url=https://www.nautiljon.com/images/breves/00/24/medium/une_premiere_video_promotionnelle_pour_l_anime_kagurabachi_21942.webp?1797675546');"></span>
+								
+				<span class="block-left">
+					<p>Une première vidéo promotionnelle pour l&apos;anime Kagurabachi</p>
+					<div>
+						<span class="bottom-line">
+							<span class="name">Fenrir</span>
+							<span class="counter">3 💬</span>
+						</span>
+					</div>
+				</span>
+			</a>
+						<a title="Actualités" class="col-12 col-l-6 " href="https://www.adkami.com/club/b/7870">
+								<span  class="image" style="background-image:url('https://cdn2.adkami.com/image?url=https://a.storyblok.com/f/178900/960x540/4246942a8c/bride-of-the-barrier-master.jpg');"></span>
+								
+				<span class="block-left">
+					<p>L’anime Bride of the Barrier Master, en Trailer 2</p>
+					<div>
+						<span class="bottom-line">
+							<span class="name">Fenrir</span>
+							<span class="counter">4 💬</span>
+						</span>
+					</div>
+				</span>
+			</a>
+						<a title="Actualités" class="col-12 col-l-6 " href="https://www.adkami.com/club/b/7869">
+								<span  class="image" style="background-image:url('https://cdn2.adkami.com/image?url=https://a.storyblok.com/f/178900/960x540/f64bef7a97/welcome-to-demon-school-iruma-kun-irumafia-edition.jpg/m/filters:quality(95)format(webp)');"></span>
+								
+				<span class="block-left">
+					<p>Welcome to Demon School! Iruma-kun: IruMafia Edition : Trailer et info</p>
+					<div>
+						<span class="bottom-line">
+							<span class="name">Fenrir</span>
+							<span class="counter">4 💬</span>
+						</span>
+					</div>
+				</span>
+			</a>
+						<a title="Actualités" class="col-12 col-l-6 " href="https://www.adkami.com/club/b/7868">
+								<span  class="image" style="background-image:url('https://cdn2.adkami.com/image?url=https://adala-news.fr/wp-content/uploads/2026/12/Seven-Sleeping-Beauties-image-teaser-1920x946.jpg');"></span>
+								
+				<span class="block-left">
+					<p>L’anime Seven Sleeping Beauties, en Teaser Vidéo + Date de sortie</p>
+					<div>
+						<span class="bottom-line">
+							<span class="name">Fenrir</span>
+							<span class="counter">4 💬</span>
+						</span>
+					</div>
+				</span>
+			</a>
+						<a title="Actualités" class="col-12 col-l-6 " href="https://www.adkami.com/club/b/7866">
+								<span  class="image" style="background-image:url('https://cdn2.adkami.com/image?url=https://media.cdnws.com/_i/147053/35781/381/83/code-geass-star-chaser-aspal-teaser.jpeg');"></span>
+								
+				<span class="block-left">
+					<p>Toutes les infos sur l’anime Code Geass Star Chaser Aspal</p>
+					<div>
+						<span class="bottom-line">
+							<span class="name">Fenrir</span>
+							<span class="counter">4 💬</span>
+						</span>
+					</div>
+				</span>
+			</a>
+						<a title="Actualités" class="col-12 col-l-6 " href="https://www.adkami.com/club/b/7865">
+								<span  class="image" style="background-image:url('https://cdn2.adkami.com/image?url=https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcReUqJ5g01jKjPTJKkPTDKLqoZbAOvRJkLpFMulXqWCdXqYl-f6ywA_RXw&amp;s=10');"></span>
+								
+				<span class="block-left">
+					<p>Toutes les infos sur l’anime The Greatest Magicmaster’s Retirement Pla</p>
+					<div>
+						<span class="bottom-line">
+							<span class="name">Fenrir</span>
+							<span class="counter">1 💬</span>
+						</span>
+					</div>
+				</span>
+			</a>
+						<a title="Actualités" class="col-12 col-l-6 " href="https://www.adkami.com/club/b/7864">
+								<span  class="image" style="background-image:url('https://cdn2.adkami.com/image?url=https://adala-news.fr/wp-content/uploads/2026/12/Wazamonogatari-Karen-Ogre-image-5.png');"></span>
+								
+				<span class="block-left">
+					<p>L’anime Wazamonogatari – Karen Ogre, en Trailer</p>
+					<div>
+						<span class="bottom-line">
+							<span class="name">Fenrir</span>
+							<span class="counter">2 💬</span>
+						</span>
+					</div>
+				</span>
+			</a>
+						<a title="Actualités" class="col-12 col-l-6 " href="https://www.adkami.com/club/b/7863">
+								<span  class="image" style="background-image:url('https://cdn2.adkami.com/image?url=https://a.storyblok.com/f/178900/960x540/18c1b947c6/the-fable-s2.jpeg/m/filters:quality(95)format(webp)');"></span>
+								
+				<span class="block-left">
+					<p>L’anime The Fable Saison 2, en Trailer 2</p>
+					<div>
+						<span class="bottom-line">
+							<span class="name">Fenrir</span>
+							<span class="counter">3 💬</span>
+						</span>
+					</div>
+				</span>
+			</a>
+						<a title="Actualités" class="col-12 col-l-6 " href="https://www.adkami.com/club/b/7862">
+								<span  class="image" style="background-image:url('https://cdn2.adkami.com/image?url=https://adala-news.fr/wp-content/uploads/2026/12/The-Wrong-Way-to-Use-Healing-Magic-Season-2-image-teaser-1152x580.webp');"></span>
+								
+				<span class="block-left">
+					<p>L’anime The Wrong Way to Use Healing Magic Saison 2, en Teaser Vidéo</p>
+					<div>
+						<span class="bottom-line">
+							<span class="name">Fenrir</span>
+							<span class="counter">5 💬</span>
+						</span>
+					</div>
+				</span>
+			</a>
+						<a title="Actualités" class="col-12 col-l-6 " href="https://www.adkami.com/club/b/7861">
+								<span  class="image" style="background-image:url('https://cdn2.adkami.com/image?url=https://www.nautiljon.com/images/breves/00/83/medium/l_anime_spirit_circle_date_pour_le_27_decembre_2026_21938.webp?1797529414');"></span>
+								
+				<span class="block-left">
+					<p>L&apos;anime Spirit Circle daté pour le 27 décembre 2026 !</p>
+					<div>
+						<span class="bottom-line">
+							<span class="name">Fenrir</span>
+							<span class="counter">2 💬</span>
+						</span>
+					</div>
+				</span>
+			</a>
+						<a title="Actualités" class="col-12 col-l-6 " href="https://www.adkami.com/club/b/7860">
+								<span  class="image" style="background-image:url('https://cdn2.adkami.com/image?url=https://www.nautiljon.com/images/breves/00/93/medium/makoto_shinkai_your_name_suzume_devoile_son_nouveau_film_21939.webp?1797531375');"></span>
+								
+				<span class="block-left">
+					<p>Makoto Shinkai (Your Name., Suzume) dévoile son nouveau film</p>
+					<div>
+						<span class="bottom-line">
+							<span class="name">Fenrir</span>
+							<span class="counter">2 💬</span>
+						</span>
+					</div>
+				</span>
+			</a>
+						<a title="Actualités" class="col-12 col-l-6 " href="https://www.adkami.com/club/b/7859">
+								<span  class="image" style="background-image:url('https://cdn2.adkami.com/image?url=https://external-preview.redd.it/the-lazy-boy-is-in-fact-the-strongest-and-most-brutal-v0-UQu97WahWOLwRHZ5GAEZ8Fl84eCEGAIrFQNDtN7C83A.jpeg?width=640&amp;crop=smart&amp;auto=webp&amp;s=532927100d85c463e82151df74d4464e042a37a5');"></span>
+								
+				<span class="block-left">
+					<p>Le manga Ochikobore Eji Minarai no Shounen adapté en anime</p>
+					<div>
+						<span class="bottom-line">
+							<span class="name">Fenrir</span>
+							<span class="counter">6 💬</span>
+						</span>
+					</div>
+				</span>
+			</a>
+						<a title="Actualités" class="col-12 col-l-6 " href="https://www.adkami.com/club/b/7858">
+								<span  class="image" style="background-image:url('https://cdn2.adkami.com/image?url=https://animotaku.fr/wp-content/uploads/2026/12/anime-Heavily-armed-High-School-Girls-date-sortie.webp');"></span>
+								
+				<span class="block-left">
+					<p>Toutes les infos sur l’anime Heavily Armed High School Girls</p>
+					<div>
+						<span class="bottom-line">
+							<span class="name">Fenrir</span>
+							<span class="counter">35 💬</span>
+						</span>
+					</div>
+				</span>
+			</a>
+						<a title="Actualités" class="col-12 col-l-6 " href="https://www.adkami.com/club/b/7857">
+								<span  class="image" style="background-image:url('https://cdn2.adkami.com/image?url=https://i.ytimg.com/vi/Kr7s0wYAhpo/maxresdefault.jpg');"></span>
+								
+				<span class="block-left">
+					<p>L’anime Necromancer Isekai, en Teaser Vidéo</p>
+					<div>
+						<span class="bottom-line">
+							<span class="name">Fenrir</span>
+							<span class="counter">3 💬</span>
+						</span>
+					</div>
+				</span>
+			</a>
+						<a title="Actualités" class="col-12 col-l-6 " href="https://www.adkami.com/club/b/7856">
+								<span  class="image" style="background-image:url('https://cdn2.adkami.com/image?url=https://i.ytimg.com/vi/-j59bOzNeuU/maxresdefault.jpg');"></span>
+								
+				<span class="block-left">
+					<p>L’anime Haru no Arashi to Monster, en Annonce Vidéo + Staff Animation</p>
+					<div>
+						<span class="bottom-line">
+							<span class="name">Fenrir</span>
+							<span class="counter">3 💬</span>
+						</span>
+					</div>
+				</span>
+			</a>
+						<a title="Actualités" class="col-12 col-l-6 " href="https://www.adkami.com/club/b/7855">
+								<span  class="image" style="background-image:url('https://cdn2.adkami.com/image?url=https://a.storyblok.com/f/178900/1920x1080/05356026c2/zeikin_de_katta_hon_kiichi_ishidaira_header.jpg');"></span>
+								
+				<span class="block-left">
+					<p>L’anime Zeikin de Katta Hon, en Teaser Vidéo + Date de sortie</p>
+					<div>
+						<span class="bottom-line">
+							<span class="name">Fenrir</span>
+							<span class="counter">4 💬</span>
+						</span>
+					</div>
+				</span>
+			</a>
+						<a title="Actualités" class="col-12 col-l-6 " href="https://www.adkami.com/club/b/7854">
+								<span  class="image" style="background-image:url('https://cdn2.adkami.com/image?url=https://a.storyblok.com/f/178900/960x540/10bc577149/matsurika-kanriden.jpg');"></span>
+								
+				<span class="block-left">
+					<p>L’anime Matsurika Kanriden, en Trailer 2</p>
+					<div>
+						<span class="bottom-line">
+							<span class="name">Fenrir</span>
+							<span class="counter">1 💬</span>
+						</span>
+					</div>
+				</span>
+			</a>
+						<a title="Actualités" class="col-12 col-l-6 " href="https://www.adkami.com/club/b/7853">
+								<span  class="image" style="background-image:url('https://cdn2.adkami.com/image?url=https://www.nautiljon.com/images/breves/00/42/medium/une_deuxieme_video_promotionnelle_pour_la_saison_2_de_the_world_s_finest_assassin_gets_reincarnated_in_a_different_world_as_an_aristocrat_21924.webp?1797279329');"></span>
+								
+				<span class="block-left">
+					<p>Une deuxième pv pour la saison 2 de The World&apos;s Finest Assassin</p>
+					<div>
+						<span class="bottom-line">
+							<span class="name">Fenrir</span>
+							<span class="counter">0 💬</span>
+						</span>
+					</div>
+				</span>
+			</a>
+						<a title="Actualités" class="col-12 col-l-6 " href="https://www.adkami.com/club/b/7852">
+								<span  class="image" style="background-image:url('https://cdn2.adkami.com/image?url=https://www.nautiljon.com/images/breves/00/52/medium/un_premier_teaser_pour_l_anime_le_club_des_flaneurs_21925.webp?1797268828');"></span>
+								
+				<span class="block-left">
+					<p>Un premier teaser pour l&apos;anime Le Club des flâneurs</p>
+					<div>
+						<span class="bottom-line">
+							<span class="name">Fenrir</span>
+							<span class="counter">2 💬</span>
+						</span>
+					</div>
+				</span>
+			</a>
+						<a title="Actualités" class="col-12 col-l-6 " href="https://www.adkami.com/club/b/7851">
+								<span  class="image" style="background-image:url('https://cdn2.adkami.com/image?url=https://www.nautiljon.com/images/breves/00/12/medium/yaiba_-_kaguya-hen_seconde_troisieme_video_promotionnelle_21921.webp?1797118154');"></span>
+								
+				<span class="block-left">
+					<p>La seconde saison de Yaiba vous donne rendez-vous le 9 janvier !</p>
+					<div>
+						<span class="bottom-line">
+							<span class="name">Fenrir</span>
+							<span class="counter">0 💬</span>
+						</span>
+					</div>
+				</span>
+			</a>
+						<a title="Actualités" class="col-12 col-l-6 " href="https://www.adkami.com/club/b/7850">
+								<span  class="image" style="background-image:url('https://cdn2.adkami.com/image?url=https://nozomanufushi-anime.jp/core_sys/images/main/home/kv4.webp');"></span>
+								
+				<span class="block-left">
+					<p>La saison 2 de Nozomanu Fushi no Boukensha sera difusé en avril 2027</p>
+					<div>
+						<span class="bottom-line">
+							<span class="name">Tiberhys</span>
+							<span class="counter">1 💬</span>
+						</span>
+					</div>
+				</span>
+			</a>
+						<a href="https://www.adkami.com/news" class="col-12 col-l-6 plus-news">plus d'actualité</a>
+		</div>
+			</div>
+</div>
+
+
+
+	<div class="blocm col-12">
+		<div class="link share share-gplus" data-url="https://www.adkami.com/video?search=L%27Attaque+des+Titans"><i class="icon-gplus"></i></div>
+		<div class="link share share-twitter" data-url=""><i class="icon-twitter"></i></div>
+		<a target="_back" href="https://www.adkami.com/rss.xml" class="share share-rss"><i class="icon-rss"></i></a>
+		<a target="_back" href="https://discord.gg/9zpgFYc" class="share share-discord"><i class="icon-discord">Discord</i></a>
+		<a target="_back" href="https://www.facebook.com/ADKamiOfficiel/" class="share share-facebook"><i class="icon-facebook"></i></a>
+		<a target="_back" href="https://chrome.google.com/webstore/detail/notificateur-dadkami/fbiojdpnocfbocbpdgofeibdlenogkja" class="share transparent"><i class="icon-chrome">Extention chrome</i></a>
+	</div>
+
+<div class="col-12 col-xl-6 bloc">
+	<h3 class="compact">Commentaires</h3>
+	<ul class="list2">
+							<li title="[Yasei no Last Boss ga Arawareta!] lostblu-e: Content que l&apos;anime ne perdent pas en qualité sur la durée et que le plot soit intéressant">
+				<a class="" href="https://www.adkami.com/anime/5807">
+					Content que l&apos;anime ne perdent pas en qualité sur la durée et que le plot soit intéressant				</a>
+			</li>
+					<li title="[Tempal: Item no Chikara] lostblu-e: Anime qui donne envie d&apos;en voir plus, j&apos;irai peut être lire le manwha">
+				<a class="" href="https://www.adkami.com/anime/6188">
+					Anime qui donne envie d&apos;en voir plus, j&apos;irai peut être lire le manwha				</a>
+			</li>
+					<li title="[Tensei Kizoku, Kantei Skill de Nariagaru] lostblu-e: Sympa mais commence à se diluer sur la durée, comme dis plus bas faudrait une évolution/changement.">
+				<a class="" href="https://www.adkami.com/anime/5156">
+					Sympa mais commence à se diluer sur la durée, comme dis plus bas faudrait une évolution/changement.				</a>
+			</li>
+					<li title="[Magical★Explorer] lostblu-e: ouais sympa, pouvoir de &quot;l&apos;amitié&quot; y&apos;a des oeuvres qui font mieux dans les enchaînements d&apos;épreuve/combat d&apos;un MC.
+Les persos sont sympa mais repose quasi que sur un stéréotype et manque de développement.">
+				<a class="" href="https://www.adkami.com/anime/6196">
+					ouais sympa, pouvoir de &quot;l&apos;amitié&quot; y&apos;a des oeuvres qui font mieux dans les encha				</a>
+			</li>
+					<li title="[Kashita Maryoku wa &quot;Revo Barai&quot; de Kyousei Choushuu] lostblu-e: Comme c&apos;est romantique vous serez toujours ensemble à cause de dettes.
+
+Le coté revanche à été surexploité vraiment pour qu&apos;on puisse se permettre d&apos;être sadique et tente de mettre en scène 2 - 3 plan qu&apos;ils essayent d&apos;employé pour reprendre le contrôle.
+
+L&apos;équilibrage des prix en mana n&apos;a aucun sens non plus.
+C&apos;est moi ou l&apos;acronyme à la fin est pas bon ?">
+				<a class="" href="https://www.adkami.com/anime/6199">
+					Comme c&apos;est romantique vous serez toujours ensemble à cause de dettes.
+
+Le coté revanche à ét				</a>
+			</li>
+					<li title="[Toaru Anbu no Item] Kahn27: @IcyOtaku t&apos;as la réponse 9 posts plus bas........">
+				<a class="" href="https://www.adkami.com/anime/6220">
+					@IcyOtaku t&apos;as la réponse 9 posts plus bas........				</a>
+			</li>
+					<li title="[Psyren] Tomlora: la première partie de Psyren s&apos;arrêtera à l&apos;ep 10 car ils ne sont pas capables de délivrer les épisodes 11 à 13 dans les délais. 
+Ils seront donc dans la 2ème partie.
+
+
+Quel fiasco ...">
+				<a class="" href="https://www.adkami.com/anime/6210">
+					la première partie de Psyren s&apos;arrêtera à l&apos;ep 10 car ils ne sont pas capables de délivrer				</a>
+			</li>
+			</ul>
+</div>
+
+<div class="col-12 col-xl-6 bloc">
+	<h3 class="compact">Posts</h3>
+				<ul class="list2">
+					<li>
+				<a title="Welcome to Demon School! Iruma-kun: IruMafia Edition : Trailer et info"  href="https://www.adkami.com/club/b/7869">
+					<span class="right">Actualités</span> 
+										Welcome to Demon School! Iruma-kun: IruMafia Edition : Trailer et info									</a>
+			</li>
+					<li>
+				<a title="Un nouveau teaser pour l&apos;anime Chainsaw Man - Assassins Arc"  href="https://www.adkami.com/club/b/7880">
+					<span class="right">Actualités</span> 
+										Un nouveau teaser pour l&apos;anime Chainsaw Man - Assassins Arc									</a>
+			</li>
+					<li>
+				<a title="Le film d&apos;animation Dandadan annoncé"  href="https://www.adkami.com/club/b/7878">
+					<span class="right">Actualités</span> 
+										Le film d&apos;animation Dandadan annoncé									</a>
+			</li>
+					<li>
+				<a title="L’anime The Wrong Way to Use Healing Magic Saison 2, en Teaser Vidéo"  href="https://www.adkami.com/club/b/7862">
+					<span class="right">Actualités</span> 
+										L’anime The Wrong Way to Use Healing Magic Saison 2, en Teaser Vidéo									</a>
+			</li>
+					<li>
+				<a title="La saison 3 de Dandadan prévue pour juillet 2027"  href="https://www.adkami.com/club/b/7877">
+					<span class="right">Actualités</span> 
+										La saison 3 de Dandadan prévue pour juillet 2027									</a>
+			</li>
+					<li>
+				<a title="L’anime Gokigenyo Ikkyoku Ikaga?, en Teaser Vidéo"  href="https://www.adkami.com/club/b/7879">
+					<span class="right">Actualités</span> 
+										L’anime Gokigenyo Ikkyoku Ikaga?, en Teaser Vidéo									</a>
+			</li>
+					<li>
+				<a title="Un cinquième film d&apos;animation pour My Hero Academia"  href="https://www.adkami.com/club/b/7876">
+					<span class="right">Actualités</span> 
+										Un cinquième film d&apos;animation pour My Hero Academia									</a>
+			</li>
+			</ul>
+	</div>
+
+<div class="col-12 bloc">
+	<h3>Dernières Critiques</h3>
+	<ul class="list2 v2">
+							<li>
+				<a href="https://hentai.adkami.com/anime/6116/info">
+					<span class="moitier">Sayonara Lara </span> <b class="label">Note 9</b> <b>Mister-Plum</b> Je pense qu&apos;un deuxième visionnage pourrait avoir son intérêt afin de mieux comprendre cet anim...				</a>
+			</li>
+					<li>
+				<a href="https://hentai.adkami.com/anime/1496/info">
+					<span class="moitier">Slayers </span> <b class="label">Note 5</b> <b>Xx_Weeb-san_xX</b> Ça y est, je viens enfin de terminer les 5 saisons de Slayers.
+Autant les deux premières saisons éta...				</a>
+			</li>
+					<li>
+				<a href="https://hentai.adkami.com/anime/1699/info">
+					<span class="moitier">Kono Subarashii Sekai ni Shukufuku wo! </span> <b class="label">Note 10</b> <b>Xx_Weeb-san_xX</b> J&apos;avais oublié de faire une critique alors que c&apos;est un de mes animes préférés, que je reg...				</a>
+			</li>
+					<li>
+				<a href="https://hentai.adkami.com/anime/4720/info">
+					<span class="moitier">Cyberpunk: Edgerunners </span> <b class="label">Note 10</b> <b>Mister-Plum</b> Edgerunner est une série en deux saisons dont le fil rouge scénaristique est assez fin
+Même si les d...				</a>
+			</li>
+					<li>
+				<a href="https://hentai.adkami.com/anime/1324/info">
+					<span class="moitier">Kemeko Deluxe! </span> <b class="label">Note 5</b> <b>Xx_Weeb-san_xX</b> Kemeko Deluxe est un anime plutôt sympa… mais sans plus.
+Au début, on se pose plein de questions : q...				</a>
+			</li>
+					<li>
+				<a href="https://hentai.adkami.com/anime/6261/info">
+					<span class="moitier">Fool Night </span> <b class="label">Note 9</b> <b>Xburner-sama</b> Disclaimer:
+//Pour faire en vite fait, c&apos;est un ANIME À SUSPENSE donc l&apos;intérêt principal ...				</a>
+			</li>
+					<li>
+				<a href="https://hentai.adkami.com/anime/6109/info">
+					<span class="moitier">Tenmaku no Jaadugar </span> <b class="label">Note 10</b> <b>Mister-Plum</b> Jaadugar n&apos;est pas de ces animes qui se regardent en dilettante :
+Je vous recommande de réserve...				</a>
+			</li>
+			</ul>
+</div>
+
+<div class="col-12 bloc">
+	<a href="https://www.adkami.com/topanime"><h3>Top Hebdomadaire</h3></a>
+	<a class="t-hidden" style="float: right;padding: 4px 10px;background-color: rgba(0,0,0,0.2);margin: 0 5px;" href="https://www.adkami.com/topanime">Top anime</a>
+	<ul class="tabs">
+		<li class="tab active" data-id="top-24">24h</li>
+		<li class="tab" data-id="top-anime">Anime</li>
+		<li class="tab" data-id="top-drama">Séries</li>
+			</ul>
+
+	<div class="tabs-content">
+		<div id="top-24"  class="tab-content active">
+			
+			<ul class="list2 top">
+									<li>
+						<a class="" href="https://www.adkami.com/anime/6">
+														Fairy Tail						</a>
+					</li>
+									<li>
+						<a class="" href="https://www.adkami.com/anime/1973">
+														<span class="right pos">+1</span>
+														Boruto: Naruto Next Generations						</a>
+					</li>
+									<li>
+						<a class="" href="https://www.adkami.com/anime/162">
+														<span class="right neg">-1</span>
+														Naruto Shippuden						</a>
+					</li>
+									<li>
+						<a class="" href="https://www.adkami.com/anime/745">
+														<span class="right pos">+21</span>
+														Cardfight!! Vanguard						</a>
+					</li>
+									<li>
+						<a class="" href="https://www.adkami.com/anime/217">
+														<span class="right pos">+7</span>
+														Yu-Gi-Oh! GX						</a>
+					</li>
+									<li>
+						<a class="" href="https://www.adkami.com/anime/6222">
+														<span class="right pos">+2</span>
+														Dark Summoner to Dekite Iru						</a>
+					</li>
+									<li>
+						<a class="" href="https://www.adkami.com/anime/399">
+														<span class="right pos">+8</span>
+														Eyeshield 21						</a>
+					</li>
+									<li>
+						<a class="" href="https://www.adkami.com/anime/248">
+														<span class="right pos">+13</span>
+														Yu-Gi-Oh! 5D&apos;s						</a>
+					</li>
+									<li>
+						<a class="" href="https://www.adkami.com/anime/131">
+														<span class="right pos">+10</span>
+														Yu-Gi-Oh! Zexal						</a>
+					</li>
+									<li>
+						<a class="" href="https://www.adkami.com/anime/945">
+														Danball Senki						</a>
+					</li>
+									<li>
+						<a class="" href="https://www.adkami.com/anime/33">
+														<span class="right pos">+16</span>
+														Fullmetal Alchemist : Brotherhood						</a>
+					</li>
+									<li>
+						<a class="" href="https://www.adkami.com/anime/711">
+														<span class="right pos">+22</span>
+														Hikaru no Go						</a>
+					</li>
+									<li>
+						<a class="" href="https://www.adkami.com/anime/148">
+														<span class="right pos">+20</span>
+														Goldorak						</a>
+					</li>
+									<li>
+						<a class="" href="https://www.adkami.com/anime/3776">
+														Shadowverse						</a>
+					</li>
+									<li>
+						<a class="" href="https://www.adkami.com/anime/92">
+														<span class="right pos">+21</span>
+														D.Gray-man						</a>
+					</li>
+							</ul>
+					</div>
+
+		<div id="top-anime"  class="tab-content">
+						<ul class="list2 top">
+									<li>
+						<a  href="https://www.adkami.com/anime/6">
+														Fairy Tail						</a>
+					</li>
+									<li>
+						<a  href="https://www.adkami.com/anime/1973">
+														Boruto: Naruto Next Generations						</a>
+					</li>
+									<li>
+						<a  href="https://www.adkami.com/anime/162">
+														Naruto Shippuden						</a>
+					</li>
+									<li>
+						<a  href="https://www.adkami.com/anime/217">
+														<span class="right pos">+9</span>
+														Yu-Gi-Oh! GX						</a>
+					</li>
+									<li>
+						<a  href="https://www.adkami.com/anime/248">
+														Yu-Gi-Oh! 5D&apos;s						</a>
+					</li>
+									<li>
+						<a  href="https://www.adkami.com/anime/399">
+														<span class="right pos">+3</span>
+														Eyeshield 21						</a>
+					</li>
+									<li>
+						<a  href="https://www.adkami.com/anime/3">
+														<span class="right neg">-1</span>
+														One Piece						</a>
+					</li>
+									<li>
+						<a  href="https://www.adkami.com/anime/131">
+														Yu-Gi-Oh! Zexal						</a>
+					</li>
+									<li>
+						<a  href="https://www.adkami.com/anime/6222">
+														<span class="right neg">-4</span>
+														Dark Summoner to Dekite Iru						</a>
+					</li>
+									<li>
+						<a  href="https://www.adkami.com/anime/6092">
+														<span class="right pos">+2</span>
+														Tsuihou sareta Tensei Juukishi wa Game Chishiki de Musou suru						</a>
+					</li>
+									<li>
+						<a  href="https://www.adkami.com/anime/2279">
+														<span class="right pos">+3</span>
+														Black Clover						</a>
+					</li>
+									<li>
+						<a  href="https://www.adkami.com/anime/711">
+														<span class="right pos">+6</span>
+														Hikaru no Go						</a>
+					</li>
+									<li>
+						<a  href="https://www.adkami.com/anime/33">
+														<span class="right neg">-2</span>
+														Fullmetal Alchemist : Brotherhood						</a>
+					</li>
+									<li>
+						<a  href="https://www.adkami.com/anime/3912">
+														<span class="right pos">+3</span>
+														Yi Nian Yong Heng						</a>
+					</li>
+									<li>
+						<a  href="https://www.adkami.com/anime/5024">
+														Kusuriya no Hitorigoto						</a>
+					</li>
+							</ul>
+					</div>
+		<div id="top-drama" class="tab-content">
+						<ul class="list2 top">
+									<li>
+						<a href="https://www.adkami.com/drama/4962">
+														<span class="right pos">+3</span>
+														Monster (Drama)						</a>
+					</li>
+									<li>
+						<a href="https://www.adkami.com/serie/767">
+														<span class="right pos">+3</span>
+														Power Rangers						</a>
+					</li>
+									<li>
+						<a href="https://www.adkami.com/drama/3332">
+														<span class="right pos">+6</span>
+														The Golden Eyes (Drama)						</a>
+					</li>
+									<li>
+						<a href="https://www.adkami.com/drama/3824">
+														<span class="right neg">-2</span>
+														Death Note (Film Live)						</a>
+					</li>
+									<li>
+						<a href="https://www.adkami.com/drama/6259">
+														<span class="right neg">-4</span>
+														Mushishi (Film Live)						</a>
+					</li>
+									<li>
+						<a href="https://www.adkami.com/drama/2026">
+														<span class="right pos">+4</span>
+														Goblin (Drama)						</a>
+					</li>
+									<li>
+						<a href="https://www.adkami.com/serie/1151">
+														<span class="right neg">-4</span>
+														H2O						</a>
+					</li>
+									<li>
+						<a href="https://www.adkami.com/drama/3637">
+														<span class="right neg">-1</span>
+														The Untamed (Drama)						</a>
+					</li>
+									<li>
+						<a href="https://www.adkami.com/serie/1875">
+														<span class="right pos">+3</span>
+														Stranger Things						</a>
+					</li>
+									<li>
+						<a href="https://www.adkami.com/serie/414">
+														<span class="right pos">+5</span>
+														Noob						</a>
+					</li>
+									<li>
+						<a href="https://www.adkami.com/serie/579">
+														<span class="right neg">-3</span>
+														Le joueur du grenier						</a>
+					</li>
+									<li>
+						<a href="https://www.adkami.com/drama/3031">
+														<span class="right pos">+2</span>
+														Martial Universe (Drama)						</a>
+					</li>
+									<li>
+						<a href="https://www.adkami.com/drama/6058">
+														<span class="right neg">-7</span>
+														Whispers of Fate (Drama)						</a>
+					</li>
+									<li>
+						<a href="https://www.adkami.com/serie/3662">
+														<span class="right neg">-1</span>
+														The Witcher						</a>
+					</li>
+									<li>
+						<a href="https://www.adkami.com/serie/482">
+														<span class="right neg">-4</span>
+														Game of Thrones						</a>
+					</li>
+							</ul>
+					</div>
+
+	</div>
+</div>
+
+<div class="col-12 tchat bloc">
+			</div>
+
+<div class="col-12 bloc">
+	<a href="https://hentai.adkami.com/topajouter"><h3>Top Ajouteurs</h3></a>
+	<ul class="list2 nl col-12 col-xl-6">
+									<li><b class="right">321129</b>MxMxM</li>
+							<li><b class="right">187018</b>Anime</li>
+							<li><b class="right">122449</b>Kurumi</li>
+							<li><b class="right">84548</b>nicolas03</li>
+							<li><b class="right">63700</b>ShiryuTetsu</li>
+					</ul><ul class="list2 nl col-12 col-xl-6">		<li><b class="right">62896</b>Fenrir</li>
+							<li><b class="right">30574</b>hickoman</li>
+							<li><b class="right">25690</b>MrNeko</li>
+							<li><b class="right">19609</b>darking42</li>
+							<li><b class="right">16690</b>Xemn</li>
+			</ul>
+</div>
+
+
+	</div>
+</section>
+</div>
+
+<footer>
+	<div class="row">
+		<div class="col-12 list">
+			<div class="col-12 col-l-2">
+				<h6>STATISTIQUES</h6>
+												<p>Membres : <b>134121</b></p>
+				<p>Anime : <b>6267</b></p>
+				<p>Vidéos : <b>248081</b></p>
+								<p>Execution : <b>0.4173s</b> (1)</p>
+			</div>
+			<div class="col-12 col-l-4">
+				<h6>COMMUNAUTÉ</h6>
+				<p>© les illustrations sont la propriété de leurs auteurs et éditeurs respectifs.</p>
+				<p>Ce site d'anime en streaming ne consiste qu'en un référencement de liens vidéos hébergés par des sites publics et légalement reconnus: Dailymotion, Google Video, Rutube... Nous n'hébergeons aucune vidéo. Nous n'uploadons aucune vidéo.</p>
+				<a rel="nofollow" rel="nofollow" target="_blank" href="https://discord.gg/SacRps7jDq"><p class="col-4 link">Le Discord D'ADKami</p></a>
+				<a rel="nofollow" target="_blank" href="https://discord.gg/aUjKbSv"><p class="col-4 link">Le Discord RP</p></i></a>
+				<a rel="nofollow" rel="nofollow" target="_blank" href="https://discord.gg/xkMWYFb"><p class="col-4 link">ADKami Caemlyn (RP)</p></i></a>
+			</div>
+
+			<div class="col-12 col-l-2  scroll-perso" style="max-height:150px;overflow-y:scroll;">
+				<h6>PARTENAIRES</h6>
+				<a rel="nofollow" target="_blank" href="http://saiko-no-chimu-fansub.over-blog.com/"><p class="link">Saiko no Chimu Fansub</p></a>
+				<a rel="nofollow" target="_blank" href="http://www.meda-fansub.com/"><p class="link">Meda-Fansub</p></a>
+				<a rel="nofollow" target="_blank" href="http://www.kfrfansub.com/"><p class="link">KFR Fansub</p></a>
+				<a rel="nofollow" target="_blank" href="https://www.mugetsu-no-fansub.com"><p class="link">Mugetsu No Fansub</p></a>
+				<a rel="nofollow" target="_blank" href="https://ida-fansub.blogspot.fr/"><p class="link">Ida Fansub</p></a>
+			</div>
+
+			<div class="col-12 col-l-2">
+				<h6>LIEN UTILE</h6>
+				<a href="https://www.adkami.com/video?t=0&v=1"><p class="link">Anime VF</p></a>
+				<a href="https://www.adkami.com/video?t=0&q=2"><p class="link">Anime Blu-Ray</p></a>
+				<a href="https://www.adkami.com/video?t=0&q=1"><p class="link">Anime non censuré (NC)</p></a>
+				<a href="https://www.adkami.com/video?t=0&p=2"><p class="link">Anime Chinois</p></a>
+			</div>
+
+			<div class="col-12 col-l-2">
+				<h6>INFORMATION</h6>
+				<a href="/faq"><p class="link">FAQ - AIDE</p></a>
+				<a href="/cgu"><p class="link">CGU - Mentions légales</p></a>
+				<p id="enable-nfsw" class="col-12 link" style="display:none;" >Désactivé NSFW</p>
+				<p id="themeList" class="col-12">
+					<span style="background-color: transparent;" data-id="">
+					</span><span style="background-color: #8e8e8e;" data-id="tm-old" title="Old thème"></span>
+					</span><span style="background-color: #d11e24;" data-id="tm-red" title="Rouge"></span>
+					</span><span style="background-color: #778083;" data-id="tm-green"></span>
+					</span><span style="background-color: #a85353;" data-id="tm-rio" title="Rio x Rose"></span>
+					</span><span style="background-color: #000;" data-id="tm-dark" title="Dark"></span>
+					</span><span style="background-color: #2196f3;" data-id="tm-blue" title="Bleu"></span>
+					</span><span style="background-color: #fff;" data-id="tm-white" title="Le Shin Blanc"></span>
+				</p>
+			</div>
+		</div>
+		<div class="col-12 copy">Copyright © 2012-2026 ADKami.com v2.13</div>
+	</div>
+
+	<div id="go-top-header">❰</div>
+
+</footer>
+
+	<style>
+		.text-box { word-break: break-word; }
+	</style>
+
+	<script src="https://cdnjs.cloudflare.com/ajax/libs/babel-core/5.6.15/browser-polyfill.min.js"></script>
+	<script src="https://www.adkami.com/js/jquery-3.2.1.min.js"></script> 
+	<script src="https://www.adkami.com/js/jquery.plugin.min.js?2"></script>
+	<script src="https://www.adkami.com/js/main.min.js?1745656244"></script>
+
+<script>(function(){function c(){var b=a.contentDocument||(a.contentWindow&&a.contentWindow.document);if(b){var d=b.createElement('script');d.innerHTML="window.__CF$cv$params={r:'a6d726d839dbf015',t:'MTc5Nzg1ODg4Ng=='};var l=window.parent.location,o;try{o=new URL(l.origin).origin}catch(e){try{o=new URL(new URL(l.href).origin).origin}catch(e){o=''}}var u='/cdn-cgi/challenge-platform/scripts/jsd/main.js?ray=a6d726d839dbf015',a=document.createElement('script');a.src=o?new URL(u,o).href:u;document.getElementsByTagName('head')[0].appendChild(a);";b.getElementsByTagName('head')[0].appendChild(d)}}if(document.body){var a=document.createElement('iframe');a.height=1;a.width=1;a.style.position='absolute';a.style.top=0;a.style.left=0;a.style.border='none';a.style.visibility='hidden';document.body.appendChild(a);if('loading'!==document.readyState)c();else if(window.addEventListener)document.addEventListener('DOMContentLoaded',c);else{var e=document.onreadystatechange||function(){};document.onreadystatechange=function(b){e(b);'loading'!==document.readyState&&(document.onreadystatechange=e,c())}}}})();</script></body>
+</html>
