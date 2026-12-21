@@ -1,0 +1,65 @@
+{
+ "id": 13051,
+ "source_url": "https://kitsu.io/api/edge/anime/13051",
+ "titleO": "Boruto",
+ "title": "Boruto: Naruto Next Generations",
+ "titles": {
+  "en_jp": "Boruto: Naruto Next Generations",
+  "en_us": "Boruto: Naruto Next Generations",
+  "ja_jp": "BORUTO-ボルト- NARUTO NEXT GENERATIONS"
+ },
+ "format": "TV",
+ "startDate": "2017-04-05",
+ "endDate": "2023-03-26",
+ "status": "TERMINÉ",
+ "nsfw": false,
+ "saisons": [
+  {
+   "title": "Saison 1",
+   "episodes": [
+    {
+     "title": "Épisode 1",
+     "lang": {
+      "vf": {
+       "lecteurs": [
+        "filemoon",
+        "sibnet",
+        "uqload",
+        "vidmoly"
+       ]
+      },
+      "vo": {
+       "lecteurs": [
+        "filemoon",
+        "sibnet",
+        "uqload",
+        "vidmoly"
+       ]
+      }
+     }
+    },
+    {
+     "title": "Épisode 2",
+     "lang": {
+      "vf": {
+       "lecteurs": [
+        "filemoon",
+        "sibnet",
+        "uqload",
+        "vidmoly"
+       ]
+      },
+      "vo": {
+       "lecteurs": [
+        "filemoon",
+        "sibnet",
+        "uqload",
+        "vidmoly"
+       ]
+      }
+     }
+    }
+   ]
+  }
+ ]
+}
