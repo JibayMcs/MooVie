@@ -125,9 +125,9 @@ object DomainBook {
     /**
      * Le domaine à employer pour une source qui n'en essaie qu'un.
      *
-     * Les catalogues à domaine unique — fstream, cinestream, anime-sama — n'ont
-     * pas de sonde qui distinguerait un bon domaine d'un mauvais : ils prennent
-     * le premier de l'annuaire, ou [defaut]. C'est assumé, et c'est le même
+     * Les catalogues à domaine unique — fstream, cinestream, anime-sama,
+     * vostfree, adkami — n'ont pas de sonde qui distinguerait un bon domaine
+     * d'un mauvais : ils prennent le premier de l'annuaire, ou [defaut]. C'est assumé, et c'est le même
      * niveau de confiance qu'une constante compilée — à ceci près qu'on peut la
      * corriger sans release.
      */

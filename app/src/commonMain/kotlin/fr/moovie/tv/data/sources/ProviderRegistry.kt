@@ -61,6 +61,19 @@ object ProviderRegistry {
         // VF par déclaration du site, fonds modeste (une centaine de séries). Après
         // les catalogues éprouvés, faute de recul sur sa tenue dans le temps.
         FrVideoSrcProvider(ExtractorRegistry.gateway),
+        // Deux catalogues d'animés de redondance (ajoutés le 21/12/2026), après
+        // les catalogues éprouvés faute de recul. Tous deux cherchent par titre,
+        // confirment par titre + année (+ saison pour le premier), séparent VF
+        // et VOSTFR par double déclaration du site, et ne rendent que les
+        // hébergeurs qu'un extracteur existant lit : aucun extracteur ajouté.
+        //  - vostfree : une fiche par saison et par langue ; ses hébergeurs
+        //    propres (vudeo, opvid) sont morts, il apporte surtout de l'uqload.
+        //  - adkami : n'a de lecteurs que sur les œuvres non licenciées en France,
+        //    la longue traîne que les autres n'indexent pas.
+        // Deux à quatre requêtes chacun, en parallèle des autres et sous le même
+        // plafond de temps par catalogue que DetailsViewModel applique à tous.
+        VostfreeProvider(ExtractorRegistry.gateway),
+        AdkamiProvider(ExtractorRegistry.gateway),
         // vidapi **retiré le 01/12/2026**, définitivement : l'API
         // `streamdata.vaplayer.ru` ne rend plus `stream_urls` (19/11/2026) mais
         // des `cast_urls`, des liens `remoteconsultinggroup.site/...` que

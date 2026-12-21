@@ -10,6 +10,8 @@
     "nakios": ["https://api.nakios.rent"],
     "coflix": ["https://coflix.esq"],
     "voirdrama": ["https://voirdrama.to"],
-    "frvideosrc": ["https://frvideosrc.co"]
+    "frvideosrc": ["https://frvideosrc.co"],
+    "vostfree": ["https://ipv4.vostfree.ws", "https://vostfree.ws"],
+    "adkami": ["https://www.adkami.com"]
   }
 }

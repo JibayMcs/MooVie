@@ -164,6 +164,8 @@ internal val CONSTRUCTEURS_CATALOGUES: List<(HttpGateway) -> SourceProvider> = l
     { http -> CoflixProvider(http) },
     { http -> WiflixProvider(http) },
     { http -> FrVideoSrcProvider(http) },
+    { http -> VostfreeProvider(http) },
+    { http -> AdkamiProvider(http) },
     { http -> VixsrcProvider(http) },
 )
 
