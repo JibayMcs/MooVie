@@ -7,7 +7,9 @@ import fr.moovie.tv.core.sources.port.HttpRequest
 import fr.moovie.tv.core.sources.port.HttpResponse
 import fr.moovie.tv.core.sources.port.SourceExtractor
 import fr.moovie.tv.core.sources.usecase.StreamResolution
+import fr.moovie.tv.shared.dispatcherEs
 import kotlin.concurrent.Volatile
+import kotlinx.coroutines.withContext
 
 /**
  * Passerelle réseau des extracteurs, fournie par la plateforme.
@@ -148,5 +150,26 @@ object ExtractorRegistry {
         return extracteur !is AccessGatedExtractor && extracteur !is CoflixPlayerExtractor
     }
 
-    suspend fun resolve(link: EmbedLink): PlayableStream? = resolution.resolve(link)
+    /**
+     * Résout un lien, **sans jamais travailler sur le fil de l'appelant**.
+     *
+     * La passerelle est asynchrone : après chaque réponse, la coroutine reprend sur
+     * le dispatcher de l'appelant. Appelée depuis un ViewModel, toute l'analyse des
+     * pages (ksoup, expressions régulières, dé-empaquetage) tournait donc sur le fil
+     * de l'interface : 7,2 s de processeur en 40 s, mesurées le 22/12/2026 sur
+     * l'émulateur mibox, à l'ouverture d'un panneau de 28 sources. Le changement de
+     * dispatcher est posé ici et non chez les appelants, pour qu'aucun ne puisse l'oublier.
+     *
+     * - L'appelant **reprend sur son propre dispatcher** : les états que
+     *   `DetailsViewModel` modifie autour de cet appel (`resolvedStreams`, ses
+     *   `MutableStateFlow` lus puis réécrits) restent confinés au fil principal.
+     *   Rien de ce qui s'exécute ici ne doit donc y toucher.
+     * - L'imbrication est sans danger : [CoflixPlayerExtractor] rappelle cette fonction
+     *   depuis [dispatcherEs], et un `withContext` vers le même dispatcher ne change
+     *   pas de fil. Attendre une réponse suspend sans tenir de fil du pool.
+     * - L'annulation traverse `withContext` et remonte, voir [StreamResolution].
+     */
+    suspend fun resolve(link: EmbedLink): PlayableStream? = withContext(dispatcherEs) {
+        resolution.resolve(link)
+    }
 }

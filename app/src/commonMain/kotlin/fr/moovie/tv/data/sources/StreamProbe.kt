@@ -10,6 +10,8 @@ import fr.moovie.tv.core.sources.usecase.hlsHeights
 import fr.moovie.tv.core.sources.usecase.mp4HeaderComplete
 import fr.moovie.tv.core.sources.usecase.mp4Height
 import fr.moovie.tv.core.sources.usecase.qualityLabel
+import fr.moovie.tv.shared.dispatcherEs
+import kotlinx.coroutines.withContext
 
 /**
  * Vérifie qu'un flux résolu est réellement joignable.
@@ -23,13 +25,17 @@ import fr.moovie.tv.core.sources.usecase.qualityLabel
  *
  * Les en-têtes du flux (Referer / Origin / User-Agent) sont indispensables :
  * ces hébergeurs refusent toute requête qui n'en vient pas.
+ *
+ * Comme toutes les entrées publiques de ce fichier, s'exécute sur [dispatcherEs]
+ * quel que soit l'appelant, qui reprend ensuite sur son propre dispatcher : voir
+ * [ExtractorRegistry.resolve], qui dit pourquoi.
  */
 suspend fun isStreamPlayable(
     stream: PlayableStream,
     expectedMinutes: Int? = null,
     http: HttpGateway = ExtractorRegistry.gateway,
-): Boolean {
-    if (verifierFlux(stream, http) !is VerdictFlux.Jouable) return false
+): Boolean = withContext(dispatcherEs) {
+    if (verifierFlux(stream, http) !is VerdictFlux.Jouable) return@withContext false
 
     // Joignable ne veut pas dire « c'est bien le média demandé ». Certaines
     // sources servent un logo animé ou une bande-annonce de quelques secondes à
@@ -37,8 +43,8 @@ suspend fun isStreamPlayable(
     // Relevé sur Dune (155 min) : trois liens « premium » mesuraient moins
     // d'une minute. La durée n'est mesurable que sur HLS ; ailleurs on laisse
     // passer plutôt que d'écarter à l'aveugle.
-    if (expectedMinutes == null) return true
-    return isDurationAcceptable(hlsDurationSeconds(http, stream), expectedMinutes)
+    if (expectedMinutes == null) return@withContext true
+    isDurationAcceptable(hlsDurationSeconds(http, stream), expectedMinutes)
 }
 
 /**
@@ -95,7 +101,9 @@ private val EXTINF = Regex("""#EXTINF:\s*([\d.]+)""")
 suspend fun streamQuality(
     stream: PlayableStream,
     http: HttpGateway = ExtractorRegistry.gateway,
-): String? = qualityLabel(streamHeights(stream, http).firstOrNull())
+): String? = withContext(dispatcherEs) {
+    qualityLabel(streamHeights(stream, http).firstOrNull())
+}
 
 /**
  * Les définitions annoncées par un flux, de la plus haute à la plus basse.
@@ -110,17 +118,17 @@ suspend fun streamQuality(
 suspend fun streamHeights(
     stream: PlayableStream,
     http: HttpGateway = ExtractorRegistry.gateway,
-): List<Int> {
+): List<Int> = withContext(dispatcherEs) {
     // Un MP4 n'annonce qu'une définition, celle de son unique piste vidéo : la
     // liste en compte donc zéro ou une, là où un HLS adaptatif en aligne
     // plusieurs. Les deux répondent pourtant à la même question, et sans ce
     // chemin la moitié des sources n'avait aucune qualité — ni affichée, ni
     // triable.
     if (stream.format == StreamFormat.MP4) {
-        return listOfNotNull(mp4StreamHeight(stream, http))
+        return@withContext listOfNotNull(mp4StreamHeight(stream, http))
     }
-    if (stream.format != StreamFormat.HLS) return emptyList()
-    return lisPlaylist(http, stream.url, stream.headers)?.let { hlsHeights(it) } ?: emptyList()
+    if (stream.format != StreamFormat.HLS) return@withContext emptyList()
+    lisPlaylist(http, stream.url, stream.headers)?.let { hlsHeights(it) } ?: emptyList()
 }
 
 /**
@@ -238,13 +246,13 @@ sealed interface VerdictFlux {
 suspend fun verifierFlux(
     stream: PlayableStream,
     http: HttpGateway = ExtractorRegistry.gateway,
-): VerdictFlux {
-    if (stream.url.isBlank()) return VerdictFlux.SansUrl
+): VerdictFlux = withContext(dispatcherEs) {
+    if (stream.url.isBlank()) return@withContext VerdictFlux.SansUrl
 
     // HEAD d'abord : rien à télécharger si l'hôte le supporte.
     // Certains hôtes répondent 405/501/403 à HEAD, ou l'ignorent : on retombe sur
     // un GET borné aux deux premiers octets, assez pour valider l'accès.
-    return probe(http, stream, head = true) ?: probe(http, stream, head = false) ?: VerdictFlux.Injoignable
+    probe(http, stream, head = true) ?: probe(http, stream, head = false) ?: VerdictFlux.Injoignable
 }
 
 /** Retourne null quand le HEAD est refusé ou sans réponse : c'est au GET de trancher. */
