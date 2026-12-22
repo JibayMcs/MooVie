@@ -7,6 +7,9 @@ import fr.moovie.tv.core.sources.port.HttpGateway
 import fr.moovie.tv.core.sources.port.HttpMethod
 import fr.moovie.tv.core.sources.port.HttpRequest
 import fr.moovie.tv.core.sources.port.HttpResponse
+import fr.moovie.tv.data.trailer.DashManifestStore
+import fr.moovie.tv.data.trailer.YoutubeTrailerExtractor
+import java.nio.file.Files
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -31,6 +34,10 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import okio.FileSystem
+import okio.ForwardingFileSystem
+import okio.Path
+import okio.Path.Companion.toOkioPath
 
 /**
  * La résolution et la sonde ne travaillent jamais sur le fil de l'appelant.
@@ -166,6 +173,43 @@ class MainSafetySourcesTest {
     }
 
     /**
+     * Aucun client ne donne de flux entier : les quatre réponses sont décodées, puis le
+     * manifeste est fabriqué et écrit. Le magasin compte aussi, sa construction demande
+     * le dossier de cache à la plateforme.
+     */
+    @Test
+    fun `la bande-annonce ne travaille pas sur le fil de l'appelant`() {
+        val dossier = Files.createTempDirectory("moovie-bande-annonce").toFile()
+        try {
+            val espion = PasserelleEspion { reponse(it, PISTES_SEPAREES) }
+            val filsDisque = ConcurrentLinkedQueue<Thread>()
+            val fs = object : ForwardingFileSystem(FileSystem.SYSTEM) {
+                override fun onPathParameter(path: Path, functionName: String, parameterName: String): Path {
+                    filsDisque += Thread.currentThread()
+                    return path
+                }
+            }
+            val filsMagasin = ConcurrentLinkedQueue<Thread>()
+
+            val (filAppelant, resolution) = depuisFauxMain(espion, requetesAttendues = 4) {
+                val extracteur = YoutubeTrailerExtractor(espion) {
+                    filsMagasin += Thread.currentThread()
+                    DashManifestStore(dossier.toOkioPath(), fs)
+                }
+                Thread.currentThread() to extracteur.resolveDetailed("abcdefghijk")
+            }
+
+            assertEquals(StreamFormat.DASH, assertNotNull(resolution).stream.format)
+            assertEquals(1, filsMagasin.size)
+            assertFalse(filAppelant in filsMagasin, "magasin construit sur le fil de l'appelant")
+            assertTrue(filsDisque.isNotEmpty(), "le manifeste n'a pas été écrit")
+            assertFalse(filAppelant in filsDisque, "accès disque sur le fil de l'appelant")
+        } finally {
+            dossier.deleteRecursively()
+        }
+    }
+
+    /**
      * Changer de dispatcher ne doit ni retenir l'annulation ni la déguiser en échec :
      * la requête en cours est coupée, et rien ne s'exécute après l'appel.
      */
@@ -177,6 +221,7 @@ class MainSafetySourcesTest {
             { verifierFlux(hls, it) },
             { streamHeights(hls, it) },
             { streamQuality(hls, it) },
+            { YoutubeTrailerExtractor(it).resolveDetailed("abcdefghijk") },
         )
         for (appel in appels) runBlocking {
             val partie = CompletableDeferred<Unit>()
@@ -240,6 +285,14 @@ class MainSafetySourcesTest {
     private companion object {
         const val DELAI_MS = 20_000L
         const val IMBRIQUEES = 150
+
+        /** Réponse sans flux entier : une piste vidéo et une piste audio à assembler. */
+        const val PISTES_SEPAREES = """{"playabilityStatus":{"status":"OK"},"streamingData":{"adaptiveFormats":[
+            {"itag":136,"url":"https://cdn.example/v","mimeType":"video/mp4; codecs=\"avc1.4d401f\"","height":720,
+             "initRange":{"start":"0","end":"9"},"indexRange":{"start":"10","end":"19"},"approxDurationMs":"60000"},
+            {"itag":140,"url":"https://cdn.example/a","mimeType":"audio/mp4; codecs=\"mp4a.40.2\"","bitrate":128000,
+             "initRange":{"start":"0","end":"9"},"indexRange":{"start":"10","end":"19"},"approxDurationMs":"60000"}
+            ]}}"""
 
         const val MASTER = "#EXTM3U\n" +
             "#EXT-X-STREAM-INF:BANDWIDTH=5000000,RESOLUTION=1920x1080\nhaut.m3u8\n" +

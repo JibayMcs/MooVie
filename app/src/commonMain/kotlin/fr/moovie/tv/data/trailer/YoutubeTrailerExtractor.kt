@@ -5,6 +5,8 @@ import fr.moovie.tv.core.sources.model.StreamFormat
 import fr.moovie.tv.core.sources.port.HttpGateway
 import fr.moovie.tv.core.sources.port.HttpMethod
 import fr.moovie.tv.core.sources.port.HttpRequest
+import fr.moovie.tv.shared.dispatcherEs
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -45,8 +47,14 @@ import kotlinx.serialization.json.put
  */
 class YoutubeTrailerExtractor(
     private val http: HttpGateway,
-    private val manifestStore: DashManifestStore = DashManifestStore(),
+    creerMagasin: () -> DashManifestStore = { DashManifestStore() },
 ) {
+
+    /**
+     * Construit au premier manifeste écrit, donc sous [resolveDetailed] : demander
+     * le dossier de cache à la plateforme est déjà un accès disque.
+     */
+    private val manifestStore by lazy(creerMagasin)
 
     private val json = Json { ignoreUnknownKeys = true }
 
@@ -64,8 +72,14 @@ class YoutubeTrailerExtractor(
      * L'app n'en a pas besoin, la sonde si : un taux de réussite global masque
      * une mono-dépendance, et le jour où deux clients sur trois sont restreints
      * on veut le voir avant que le dernier ne tombe — pas après.
+     *
+     * Appelable depuis le fil principal : le décodage des réponses, le manifeste et
+     * son écriture sur disque se font sur [dispatcherEs].
      */
-    suspend fun resolveDetailed(videoId: String, preferredAudio: String = "en"): TrailerResolution? {
+    suspend fun resolveDetailed(videoId: String, preferredAudio: String = "en"): TrailerResolution? =
+        withContext(dispatcherEs) { essayerClients(videoId, preferredAudio) }
+
+    private suspend fun essayerClients(videoId: String, preferredAudio: String): TrailerResolution? {
         if (!VIDEO_ID.matches(videoId)) return null
 
         // Deux passes, et la raison est mesurée : sur une bande-annonce de

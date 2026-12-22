@@ -163,6 +163,7 @@ import fr.moovie.tv.desktop.mpv.Libmpv
 import fr.moovie.tv.desktop.mpv.MpvEngine
 import fr.moovie.tv.desktop.mpv.MpvPlayerController
 import fr.moovie.tv.desktop.mpv.MpvVideoSurface
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -1084,9 +1085,14 @@ internal fun DesktopPlayerScreen(
             } else {
                 StreamFormat.UNKNOWN
             }
-            currentHeights = runCatching {
+            currentHeights = try {
                 streamHeights(PlayableStream(playedUrl, format, playedHeaders))
-            }.getOrDefault(emptyList())
+            } catch (e: CancellationException) {
+                // L'URL a changé : l'effet suivant écrira ses propres hauteurs.
+                throw e
+            } catch (_: Throwable) {
+                emptyList()
+            }
         }
 
         val subsViewModel = remember { PlayerSubtitlesViewModel() }

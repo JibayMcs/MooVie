@@ -339,9 +339,8 @@ class DetailsViewModel : ViewModel() {
     // ── Bande-annonce ────────────────────────────────────────────────────────
 
     /**
-     * Construit au premier usage : son magasin de manifestes demande le dossier de
-     * cache à la plateforme, un accès disque que l'ouverture de la fiche payait sur
-     * le fil principal, bande-annonce ou non.
+     * Construit au premier usage. Sans accès disque : l'extracteur ne demande le
+     * dossier de cache qu'au premier manifeste à écrire, hors du fil principal.
      */
     private val trailerExtractor by lazy { YoutubeTrailerExtractor(ExtractorRegistry.gateway) }
 
