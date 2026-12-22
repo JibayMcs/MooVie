@@ -74,14 +74,17 @@ import androidx.compose.material3.ProvideTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import kotlinx.coroutines.flow.distinctUntilChanged
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import fr.moovie.tv.ui.theme.MoovieShape
@@ -204,7 +207,9 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.jetbrains.compose.resources.pluralStringResource
 import org.jetbrains.compose.resources.stringResource
 import fr.moovie.tv.ui.theme.MOOVIE_ERROR
@@ -468,10 +473,17 @@ fun DetailsScreenContent(
     onDownloadSeason: (Int) -> Unit = {},
     /** Avancement de la recherche de sources, null quand rien ne tourne. */
     seasonDownload: DetailsViewModel.SeasonDownload? = null,
-    /** Qualité vidéo mesurée par URL d'embed (voir DetailsViewModel.qualities). */
-    sourceQualities: Map<String, String> = emptyMap(),
+    /**
+     * Qualité vidéo mesurée par URL d'embed (voir DetailsViewModel.qualities).
+     *
+     * Un `State` et non sa valeur, comme les deux paramètres du même genre :
+     * chaque sonde remplace la carte entière, et la lire ici, ou chez l'appelant,
+     * recomposait **toute la fiche** à chaque mesure. Seule la ligne concernée la
+     * lit, voir [rememberMesure].
+     */
+    sourceQualities: State<Map<String, String>> = remember { mutableStateOf(emptyMap()) },
     /** Hauteurs mesurées par URL : elles ordonnent le panneau des sources. */
-    sourceHeights: Map<String, Int> = emptyMap(),
+    sourceHeights: State<Map<String, Int>> = remember { mutableStateOf(emptyMap()) },
     /**
      * Envoyer ce titre au téléviseur appairé, ou null s'il n'y en a pas à
      * portée.
@@ -484,7 +496,7 @@ fun DetailsScreenContent(
     onSendToTv: (() -> Unit)? = null,
     onRequestQuality: (EmbedLink) -> Unit = {},
     /** Verdict de la sonde par URL d'embed — voir [LinkStatus]. */
-    sourceStatuses: Map<String, LinkStatus> = emptyMap(),
+    sourceStatuses: State<Map<String, LinkStatus>> = remember { mutableStateOf(emptyMap()) },
     /**
      * Téléchargements en cours ou terminés, indexés par le lien d'embed dont
      * ils sont partis. Voir [SourceRow] pour la raison de cette clé.
@@ -2222,15 +2234,15 @@ private fun SourcesSlideOver(
     onPick: (EmbedLink) -> Unit,
     onDownload: (EmbedLink) -> Unit,
     /** Verdict de la sonde par URL, rempli au fil de l'eau. */
-    statuses: Map<String, LinkStatus>,
+    statuses: State<Map<String, LinkStatus>>,
     downloads: Map<String, Download>,
     /** Qualité mesurée par URL d'embed, remplie au fil de l'eau. */
-    qualities: Map<String, String>,
+    qualities: State<Map<String, String>>,
     /**
      * Hauteur mesurée par URL. C'est elle qui **ordonne** le panneau, pas le
      * libellé : « 1080p » et « 720p » ne se trient pas comme des chaînes.
      */
-    heights: Map<String, Int>,
+    heights: State<Map<String, Int>>,
     /** Demande la mesure d'un lien ; sans effet si elle est déjà connue. */
     onRequestQuality: (EmbedLink) -> Unit,
 ) {
@@ -2241,19 +2253,34 @@ private fun SourcesSlideOver(
     // que ce qui se lançait n'était pas ce qui figurait en tête — le classement
     // paraissait arbitraire parce qu'il y en avait deux.
     //
-    // Calculé une fois par jeu de liens et de mesures : `statuses` et
-    // `qualities` changent à chaque verdict de sonde, et refaire le
-    // regroupement, le tri et la numérotation à chacune de ces recompositions
-    // ne servait à rien.
-    val panneau = remember(links, preferred, heights) { sectionsDuPanneau(links, preferred, heights) }
+    // Calculé **hors du fil principal**, une fois par jeu de liens puis à chaque
+    // nouvelle hauteur. Les hauteurs sont observées ici, dans l'effet, et non lues
+    // par la composition : une mesure qui ne change pas l'ordre rend un panneau
+    // égal au précédent, et ne recompose donc rien. L'ancien panneau reste à
+    // l'écran le temps du calcul.
+    val panneau by produceState(PANNEAU_VIDE, links, preferred, heights) {
+        snapshotFlow { heights.value }.collect { mesurees ->
+            value = withContext(Dispatchers.Default) { sectionsDuPanneau(links, preferred, mesurees) }
+        }
+    }
     val sections = panneau.sections
-    val rangs = panneau.rangs
-    val prefMissing = links.isNotEmpty() && sections.none { it.first == preferred.name }
+    // Sur les liens et non sur les sections, qui arrivent un instant après eux :
+    // le message « langue absente » clignoterait à l'ouverture.
+    val prefMissing = links.isNotEmpty() && links.none { it.language == preferred.name }
     val firstFocus = remember { FocusRequester() }
 
     // Focalise le 1er lecteur dès qu'une source arrive (le panneau s'ouvre vide).
-    LaunchedEffect(links.isNotEmpty()) {
-        if (links.isNotEmpty()) runCatching { firstFocus.requestFocus() }
+    // Sur les sections et non sur les liens : la ligne visée n'existe qu'une fois
+    // le classement rendu, et une demande trop précoce échouerait en silence.
+    // Quelques images de tolérance pour la même raison : une `LazyColumn` n'attache
+    // ses lignes qu'à la mise en page, qui peut suivre cet effet.
+    val lignesPretes = links.isNotEmpty() && sections.isNotEmpty()
+    LaunchedEffect(lignesPretes) {
+        if (!lignesPretes) return@LaunchedEffect
+        repeat(FOCUS_PANNEAU_ESSAIS) {
+            if (runCatching { firstFocus.requestFocus() }.isSuccess) return@LaunchedEffect
+            withFrameNanos { }
+        }
     }
 
     // Marges horizontales portées par les enfants : la liste défilante va jusqu'aux
@@ -2348,9 +2375,10 @@ private fun SourcesSlideOver(
                         LaunchedEffect(link.url) { onRequestQuality(link) }
                         SourceRow(
                             link = link,
-                            rank = rangs[link.url],
-                            quality = qualities[link.url],
-                            status = statuses[link.url] ?: LinkStatus.UNKNOWN,
+                            label = panneau.noms[link.url] ?: hosterLabel(link),
+                            rank = panneau.rangs[link.url],
+                            qualities = qualities,
+                            statuses = statuses,
                             resolving = link.url == resolvingUrl,
                             download = downloads[link.url],
                             onClick = { onPick(link) },
@@ -2372,6 +2400,9 @@ private fun SourcesSlideOver(
     }
 }
 
+/** Images pendant lesquelles on retente de poser le focus sur la première source. */
+private const val FOCUS_PANNEAU_ESSAIS = 5
+
 /** Libellé de la section des liens qu'aucun catalogue n'a étiquetés. */
 private const val SANS_LANGUE = "?"
 
@@ -2382,11 +2413,20 @@ private const val SANS_LANGUE_CLE = "\u0000sans-langue"
  * Le contenu du panneau des sources : les sections par langue, dans l'ordre
  * d'affichage (`null` = liens sans langue), et le rang affiché de chaque lien.
  */
-private class PanneauSources(
+private data class PanneauSources(
     val sections: List<Pair<String?, List<EmbedLink>>>,
     /** Rang par URL, seulement pour les liens qui s'afficheraient à l'identique. */
     val rangs: Map<String, Int>,
+    /**
+     * Nom d'hébergeur présentable, par URL. Calculé ici parce que [hosterLabel]
+     * interroge la quarantaine d'extracteurs du registre, une expression régulière
+     * chacun ou presque : la ligne le refaisait à chacune de ses recompositions,
+     * sur le fil principal.
+     */
+    val noms: Map<String, String>,
 )
+
+private val PANNEAU_VIDE = PanneauSources(emptyList(), emptyMap(), emptyMap())
 
 /**
  * Regroupe, ordonne et numérote les liens du panneau, **hors composition**.
@@ -2439,7 +2479,7 @@ private fun sectionsDuPanneau(
             if ((totaux[id] ?: 1) > 1) rangs[lien.url] = rang
         }
     }
-    return PanneauSources(sections, rangs)
+    return PanneauSources(sections, rangs, links.associate { it.url to hosterLabel(it) })
 }
 
 /** Pastilles de progression par provider (chargement / trouvé / vide / échec). */
@@ -2459,14 +2499,17 @@ private fun sectionsDuPanneau(
 @Composable
 private fun SourceRow(
     link: EmbedLink,
+    /** Nom d'hébergeur présentable, voir [PanneauSources.noms]. */
+    label: String,
     rank: Int?,
-    quality: String?,
+    /** Qualités par URL, dont la ligne n'observe que la sienne. */
+    qualities: State<Map<String, String>>,
     /**
      * Ce que la sonde en a conclu. Une source morte est grisée et le dit, mais
      * reste choisissable : la sonde a des faux négatifs, et interdire vaudrait
      * moins bien que prévenir.
      */
-    status: LinkStatus,
+    statuses: State<Map<String, LinkStatus>>,
     /** Cette source est celle qu'on est en train d'ouvrir. */
     resolving: Boolean,
     /**
@@ -2494,6 +2537,11 @@ private fun SourceRow(
     onLongClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    // Lues **ici**, au plus bas : c'est ce qui fait qu'une mesure ne recompose que
+    // sa ligne, et ni le panneau ni la fiche derrière lui.
+    val quality by rememberMesure(qualities, link.url)
+    val verdict by rememberMesure(statuses, link.url)
+    val status = verdict ?: LinkStatus.UNKNOWN
     val dead = status == LinkStatus.DEAD
     // Colonne autour du bouton : la barre d'avancement se pose **sous** la
     // ligne, pleine largeur, plutôt que de disputer la place horizontale déjà
@@ -2504,7 +2552,7 @@ private fun SourceRow(
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 buildString {
-                    append(hosterLabel(link))
+                    append(label)
                     if (rank != null) append(" · $rank")
                 },
                 style = MaterialTheme.typography.titleSmall,

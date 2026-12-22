@@ -344,9 +344,11 @@ internal fun IosDetailsScreen(
     val inWatchlist by vm.inWatchlist.collectAsState()
     val resolveError by vm.resolveError.collectAsState()
     val resolvingUrl by vm.resolving.collectAsState()
-    val sourceQualities by vm.qualities.collectAsState()
-    val sourceHeights by vm.heights.collectAsState()
-    val sourceStatuses by vm.linkStatus.collectAsState()
+    // Sans `by` : les lire ici recomposerait toute la fiche à chaque sonde. Le
+    // `State` descend tel quel jusqu'à la ligne du panneau, seule à le lire.
+    val sourceQualities = vm.qualities.collectAsState()
+    val sourceHeights = vm.heights.collectAsState()
+    val sourceStatuses = vm.linkStatus.collectAsState()
     val streamLang by vm.streamLanguage.collectAsState()
     val seasonDownload by vm.seasonDownload.collectAsState(initial = null)
     val downloadsBySource by remember { DownloadRepository().downloads }

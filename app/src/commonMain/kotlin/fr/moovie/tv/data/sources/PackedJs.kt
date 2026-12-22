@@ -79,8 +79,6 @@ object PackedJs {
      */
     private val COMMENTAIRE_LIGNE = Regex("""(^|[\s;{\}])//[^\r\n]*""", RegexOption.MULTILINE)
 
-    /** Jeton du script empaqueté, remplacé en une seule passe par [unpack]. */
-    private val MOT = Regex("""\b\w+\b""")
     private const val CHIFFRES = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
     private const val MIN_PAYLOAD = 24
 
@@ -181,9 +179,11 @@ object PackedJs {
      * et commentaires de ligne JavaScript. Ce qui est commenté n'est pas joué.
      */
     internal fun sansCommentaires(html: String): String {
-        val sansHabillage = HABILLAGE_SCRIPT.replace(sansCommentairesBloc(html)) { it.groupValues[1] }
+        // « $1 » et non une lambda : la forme à lambda recrée un `Matcher` par
+        // occurrence, donc une copie native de la page à chaque fois (voir [unpack]).
+        val sansHabillage = HABILLAGE_SCRIPT.replace(sansCommentairesBloc(html), "$1")
         val sansHtml = COMMENTAIRE_HTML.replace(sansHabillage, " ")
-        return COMMENTAIRE_LIGNE.replace(sansHtml) { it.groupValues[1] }
+        return COMMENTAIRE_LIGNE.replace(sansHtml, "$1")
     }
 
     /** Décode le format Base64/XOR. */
@@ -323,6 +323,12 @@ object PackedJs {
      * Une seule passe sur les jetons du script, avec le dictionnaire en table :
      * compiler une Regex et réécrire tout le texte par mot du dictionnaire
      * coûtait des centaines de passes sur les gros lecteurs.
+     *
+     * Les jetons (l'ancien motif `\b\w+\b`) sont découpés à la main :
+     * `Regex.replace` avec une lambda crée un `Matcher` par occurrence, et sur
+     * Android chacun recopie tout le script en mémoire native. Mesuré le
+     * 22/12/2026 sur l'émulateur mibox : 130 Mo de pic pour un script de 15 Kc
+     * et 4 000 jetons.
      */
     private fun unpack(html: String): String? {
         val m = PACKED.find(html) ?: return null
@@ -331,12 +337,25 @@ object PackedJs {
         val count = m.groupValues[3].toIntOrNull() ?: return null
         val dict = m.groupValues[4].split("|")
 
-        return MOT.replace(payload) { jeton ->
-            val index = fromBase(jeton.value, base)
-            val word = index?.takeIf { it < count }?.let { dict.getOrNull(it) }
-            if (word.isNullOrEmpty()) jeton.value else word
+        return buildString(payload.length * 2) {
+            var i = 0
+            while (i < payload.length) {
+                val debut = i
+                while (i < payload.length && estCaractereDeMot(payload[i])) i++
+                if (i == debut) {
+                    append(payload[i++])
+                    continue
+                }
+                val jeton = payload.substring(debut, i)
+                val index = fromBase(jeton, base)
+                val word = index?.takeIf { it < count }?.let { dict.getOrNull(it) }
+                append(if (word.isNullOrEmpty()) jeton else word)
+            }
         }
     }
+
+    /** Le `\w` du moteur d'Android : lettres et chiffres de toute écriture, et `_`. */
+    private fun estCaractereDeMot(c: Char): Boolean = c.isLetterOrDigit() || c == '_'
 
     /**
      * Index d'un jeton écrit en base [base], ou null s'il n'en est pas un. Le

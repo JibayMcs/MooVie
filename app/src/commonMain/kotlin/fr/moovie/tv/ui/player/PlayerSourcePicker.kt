@@ -226,10 +226,12 @@ fun PlayerSourcesDialog(
     onDismiss: () -> Unit,
 ) {
     val firstFocus = remember { FocusRequester() }
-    val rows = buildList {
-        sections.forEach { section ->
-            add(PickerRow.Header(section.language))
-            section.entries.forEach { add(PickerRow.Item(it)) }
+    val rows = remember(sections) {
+        buildList {
+            sections.forEach { section ->
+                add(PickerRow.Header(section.language))
+                section.entries.forEach { add(PickerRow.Item(it)) }
+            }
         }
     }
     val focusIndex = rows.indexOfFirst { it is PickerRow.Item && it.entry.current }
@@ -350,11 +352,14 @@ private fun SourcePickerRow(
         stringResource(Res.string.player_source_dead).takeIf { entry.dead },
     ).joinToString(" · ")
 
+    // Interroge tous les extracteurs du registre : une fois par lien suffit.
+    val nom = remember(entry.link) { hosterLabel(entry.link) }
+
     MoovieButton(onClick = onClick, selected = entry.current, modifier = modifier) {
         Column(modifier = Modifier.fillMaxWidth()) {
             Text(
                 buildString {
-                    append(hosterLabel(entry.link))
+                    append(nom)
                     entry.rank?.let { append(" · $it") }
                 },
                 style = MaterialTheme.typography.titleSmall,

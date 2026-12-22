@@ -301,9 +301,11 @@ internal fun DesktopDetailsScreen(
     val inWatchlist by vm.inWatchlist.collectAsState()
     val resolveError by vm.resolveError.collectAsState()
     val resolvingUrl by vm.resolving.collectAsState()
-    val sourceQualities by vm.qualities.collectAsState()
-    val sourceHeights by vm.heights.collectAsState()
-    val sourceStatuses by vm.linkStatus.collectAsState()
+    // Sans `by` : les lire ici recomposerait toute la fiche à chaque sonde. Le
+    // `State` descend tel quel jusqu'à la ligne du panneau, seule à le lire.
+    val sourceQualities = vm.qualities.collectAsState()
+    val sourceHeights = vm.heights.collectAsState()
+    val sourceStatuses = vm.linkStatus.collectAsState()
     val streamLang by vm.streamLanguage.collectAsState()
     val recommendations by vm.recommendations.collectAsState()
     // Indexés par le lien d'embed dont ils sont partis : c'est la seule façon

@@ -8,16 +8,32 @@ import fr.moovie.tv.data.store.InMemoryPreferences
 import fr.moovie.tv.data.store.overrideStores
 import fr.moovie.tv.data.store.useFileStores
 import fr.moovie.tv.data.store.useInMemoryStores
+import fr.moovie.tv.core.sources.model.EmbedLink
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.Executors
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestCoroutineScheduler
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.yield
 import kotlin.test.AfterTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -197,15 +213,158 @@ class StreamMeasureRepositoryTest {
         assertEquals(listOf(480), repo.all(now)["https://h.tld/e/1"]?.heights)
     }
 
+    /**
+     * Le rythme réel d'un panneau : trois sondes à la fois, une seconde chacune.
+     * Une fenêtre plus courte que ce rythme ne regroupe rien.
+     */
+    @Test
+    fun `vingt-huit sondes par vagues de trois tiennent en quatre ecritures`() = runTest {
+        val compteur = CountingPreferences()
+        overrideStores { compteur }
+        val repo = StreamMeasureRepository()
+
+        (0 until 28).map { i ->
+            launch {
+                delay(i / 3 * 1_000L)
+                repo.put("https://h.tld/e/$i", listOf(1080), playable = true, now = now)
+            }
+        }.joinAll()
+
+        assertTrue(compteur.writes in 1..4, "ecritures : ${compteur.writes}")
+        assertEquals(28, repo.all(now).size)
+    }
+
+    /**
+     * Des sondes à la même échéance demandent chacune un vidage. Celles qui ont
+     * attendu derrière la première n'ont plus rien à écrire : elles emportaient
+     * pourtant les mesures arrivées pendant cette écriture, une transaction par
+     * sonde. Horloge tenue à la main : `runTest` ferait avancer le temps virtuel
+     * pendant que l'écriture, elle, tourne sur un vrai fil.
+     */
+    @Test
+    fun `une mesure arrivee pendant une ecriture attend sa propre echeance`() = runBlocking {
+        val feux = Channel<Unit>()
+        val compteur = CountingPreferences().also { it.feux = feux }
+        overrideStores { compteur }
+        val repo = StreamMeasureRepository()
+        val horloge = TestCoroutineScheduler()
+        val ecran = CoroutineScope(StandardTestDispatcher(horloge))
+        fun sonde(i: Int) = ecran.launch { repo.put("https://h.tld/e/$i", listOf(1080), playable = true, now = now) }
+        suspend fun attend(jobs: List<Job>) = withTimeout(8_000) {
+            while (jobs.any { it.isActive }) {
+                horloge.runCurrent()
+                delay(1)
+            }
+        }
+
+        // Une première écriture tient le verrou : les quinze suivantes arrivent à
+        // échéance derrière elle, et demandent donc toutes leur vidage.
+        val premiere = sonde(0)
+        horloge.advanceTimeBy(10_000)
+        withTimeout(8_000) { compteur.entrees.receive() }
+        val ensemble = (1..15).map(::sonde)
+        horloge.advanceTimeBy(10_000)
+        feux.send(Unit)
+
+        // La deuxième écriture emporte les quinze ; la tardive arrive pendant.
+        withTimeout(8_000) { compteur.entrees.receive() }
+        val tardive = sonde(16)
+        horloge.runCurrent()
+        feux.close()
+        attend(ensemble + premiere)
+        assertEquals(2, compteur.writes, "la mesure tardive est partie avant son heure")
+
+        horloge.advanceTimeBy(10_000)
+        attend(listOf(tardive))
+        assertEquals(3, compteur.writes)
+        assertEquals(17, repo.all(now).size)
+    }
+
+    /** Fermer le panneau n'attend pas la fin de la fenêtre, et n'écrit pas deux fois. */
+    @Test
+    fun `le vidage explicite ecrit tout de suite et une seule fois`() = runTest {
+        val compteur = CountingPreferences()
+        overrideStores { compteur }
+        val repo = StreamMeasureRepository()
+
+        val job = launch { repo.put("https://h.tld/e/1", listOf(720), playable = true, now = now) }
+        advanceTimeBy(1)
+        repo.flushPending()
+
+        assertEquals(1, compteur.writes)
+        job.join()
+        assertEquals(1, compteur.writes)
+        assertEquals(1, repo.all(now).size)
+    }
+
+    /** Un disque plein ne doit pas coûter le lot : l'écriture suivante l'emporte. */
+    @Test
+    fun `un lot dont l ecriture echoue est retente`() = runTest {
+        val compteur = CountingPreferences()
+        overrideStores { compteur }
+        val repo = StreamMeasureRepository()
+
+        compteur.enPanne = true
+        assertFailsWith<IllegalStateException> {
+            repo.put("https://h.tld/e/1", listOf(720), playable = true, now = now)
+        }
+        compteur.enPanne = false
+        repo.put("https://h.tld/e/2", listOf(1080), playable = true, now = now)
+
+        assertEquals(setOf("https://h.tld/e/1", "https://h.tld/e/2"), repo.all(now).keys)
+    }
+
+    /**
+     * DataStore exécute la transformation dans le contexte de l'appelant : sans
+     * changement de fil, l'encodage et l'élagage tournaient sur l'interface.
+     */
+    @Test
+    fun `l ecriture ne tourne pas sur le fil de l appelant`() {
+        val compteur = CountingPreferences()
+        overrideStores { compteur }
+        val fauxMain = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        fauxMain.use {
+            runBlocking(it) {
+                val appelant = Thread.currentThread()
+                val mesures = StreamMeasureRepository()
+                val job = launch { mesures.put("https://h.tld/e/1", listOf(720), playable = true, now = now) }
+                yield()
+                mesures.flushPending()
+                job.cancelAndJoin()
+                SourceCacheRepository().put("movie:1", listOf(EmbedLink("https://h.tld/e/1", "h")), setOf("p"))
+
+                assertEquals(2, compteur.fils.size)
+                assertTrue(compteur.fils.none { fil -> fil === appelant })
+            }
+        }
+    }
+
     private class CountingPreferences : DataStore<Preferences> {
         private val inner = InMemoryPreferences()
+        val fils = CopyOnWriteArrayList<Thread>()
+
+        @Volatile
+        var enPanne = false
+
+        /** Posés, ils retiennent chaque écriture jusqu'à ce que le test la libère. */
+        @Volatile
+        var feux: Channel<Unit>? = null
+        val entrees = Channel<Unit>(Channel.UNLIMITED)
+
+        @Volatile
         var writes = 0
             private set
 
         override val data: Flow<Preferences> get() = inner.data
 
         override suspend fun updateData(transform: suspend (t: Preferences) -> Preferences): Preferences {
+            check(!enPanne) { "disque plein" }
+            fils += Thread.currentThread()
             writes++
+            entrees.send(Unit)
+            // Fermés, ils laissent passer : une écriture en trop doit faire échouer
+            // le test, pas le suspendre en tenant le verrou des vidages.
+            feux?.receiveCatching()
             return inner.updateData(transform)
         }
     }

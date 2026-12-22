@@ -28,7 +28,6 @@ import fr.moovie.tv.data.download.localStream
 import fr.moovie.tv.data.sources.ExtractorRegistry
 import fr.moovie.tv.core.sources.model.PlayableStream
 import fr.moovie.tv.data.sources.isStreamPlayable
-import fr.moovie.tv.core.sources.usecase.qualityLabel
 import fr.moovie.tv.data.sources.hosterLabel
 import fr.moovie.tv.data.sources.streamHeights
 import kotlinx.coroutines.sync.Mutex
@@ -64,7 +63,9 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -100,6 +101,9 @@ class DetailsViewModel : ViewModel() {
     private val _sources = MutableStateFlow<SourcesState>(SourcesState.Idle)
     val sources: StateFlow<SourcesState> = _sources
 
+    /** Ce que les sondes ont appris, publié lien par lien. Voir [MesuresLiens]. */
+    private val mesures = MesuresLiens()
+
     /**
      * Qualité vidéo par URL d'embed, remplie au fil de l'eau.
      *
@@ -109,25 +113,22 @@ class DetailsViewModel : ViewModel() {
      * arrive quand il arrive. Le cache est volontairement à vie de session : une
      * même source ne doit pas être re-résolue à chaque va-et-vient dans la fiche.
      */
-    private val _qualities = MutableStateFlow<Map<String, String>>(emptyMap())
-    val qualities: StateFlow<Map<String, String>> = _qualities
+    val qualities: StateFlow<Map<String, String>> get() = mesures.libelles
 
     /**
      * Hauteur d'image mesurée, par URL de lien.
      *
-     * Doublon apparent de [_qualities], qui n'en est pas un : celui-ci porte un
+     * Doublon apparent de [qualities], qui n'en est pas un : celui-ci porte un
      * libellé fait pour être lu, celui-là un nombre fait pour être comparé. Le
      * classement des sources au lancement s'appuie sur le second.
      */
-    private val _heights = MutableStateFlow<Map<String, Int>>(emptyMap())
-    val heights: StateFlow<Map<String, Int>> = _heights
+    val heights: StateFlow<Map<String, Int>> get() = mesures.hauteurs
 
     /**
      * Toutes les définitions d'un lien, pas seulement la meilleure : c'est ce
      * que le menu « Qualité » du lecteur propose, en croisant les sources.
      */
-    private val _variants = MutableStateFlow<Map<String, List<Int>>>(emptyMap())
-    val variants: StateFlow<Map<String, List<Int>>> = _variants
+    val variants: StateFlow<Map<String, List<Int>>> get() = mesures.variantes
 
     /**
      * Verdict de la sonde, par URL d'embed.
@@ -139,10 +140,13 @@ class DetailsViewModel : ViewModel() {
      * n'ouvraient pas, et il fallait en essayer deux ou trois pour tomber sur
      * la bonne.
      */
-    private val _linkStatus = MutableStateFlow<Map<String, LinkStatus>>(emptyMap())
-    val linkStatus: StateFlow<Map<String, LinkStatus>> = _linkStatus
+    val linkStatus: StateFlow<Map<String, LinkStatus>> get() = mesures.statuts
 
-    /** URLs déjà mesurées ou en cours, pour ne jamais lancer deux fois le même travail. */
+    /**
+     * URLs déjà mesurées ou en cours, pour ne jamais lancer deux fois le même
+     * travail. Ensemble ordinaire : [requestQuality] n'est appelée que depuis la
+     * composition, donc depuis le fil principal.
+     */
     private val qualityRequested = mutableSetOf<String>()
 
     /**
@@ -163,33 +167,6 @@ class DetailsViewModel : ViewModel() {
     }
 
     /**
-     * Publie une mesure, qu'elle vienne du réseau ou du magasin.
-     *
-     * Un seul chemin pour les deux : c'est ce qui garantit qu'une source relue
-     * du disque s'affiche et se classe exactement comme une source sondée à
-     * l'instant. Deux chemins auraient divergé au premier champ ajouté, et le
-     * symptôme aurait été un classement qui change après un redémarrage.
-     */
-    private fun applyMeasure(url: String, hauteurs: List<Int>, playable: Boolean) {
-        if (!playable) {
-            _linkStatus.value = _linkStatus.value + (url to LinkStatus.DEAD)
-            return
-        }
-        _linkStatus.value = _linkStatus.value + (url to LinkStatus.OK)
-        // La hauteur **et** le libellé : la première sert au classement des
-        // sources et au menu du lecteur, le second à l'affichage. Déduire
-        // l'une de l'autre après coup, c'est trier « 1080p » et « 720p »
-        // comme des chaînes de caractères.
-        hauteurs.firstOrNull()?.let { haut ->
-            _heights.value = _heights.value + (url to haut)
-            qualityLabel(haut)?.let { _qualities.value = _qualities.value + (url to it) }
-        }
-        if (hauteurs.isNotEmpty()) {
-            _variants.value = _variants.value + (url to hauteurs)
-        }
-    }
-
-    /**
      * Limite le nombre de mesures simultanées. Sans elle, ouvrir un panneau de
      * dix-sept sources déclencherait dix-sept résolutions d'un coup : de quoi
      * saturer une TV d'entrée de gamme et se faire remarquer des hébergeurs,
@@ -204,17 +181,17 @@ class DetailsViewModel : ViewModel() {
      */
     fun requestQuality(link: EmbedLink) {
         if (!qualityRequested.add(link.url)) return
-        _linkStatus.value = _linkStatus.value + (link.url to LinkStatus.CHECKING)
+        mesures.enCours(link.url)
         viewModelScope.launch {
             // Déjà sondé lors d'un lancement précédent : rien à re-résoudre.
             // C'est tout l'objet du magasin — une fiche de quinze sources
             // relançait quinze extractions pour retrouver des hauteurs connues.
             measures()[link.url]?.let { connue ->
-                applyMeasure(link.url, connue.heights, connue.playable)
+                mesures.publie(link.url, connue.heights, connue.playable)
                 return@launch
             }
 
-            val outcome = runCatching {
+            val outcome = try {
                 qualitySlots.withPermit {
                     // Le même verdict que celui de la lecture rapide, et pour
                     // la même raison : une URL bien formée ne veut pas dire un
@@ -225,7 +202,16 @@ class DetailsViewModel : ViewModel() {
                     val stream = resolvePlayable(link, playbackMinutes)
                     if (stream == null) null else stream to streamHeights(stream)
                 }
-            }.getOrNull()
+            } catch (_: Throwable) {
+                // Une annulation n'est pas un verdict. Prise pour un échec, elle
+                // notait « ne répond pas », **sur le disque**, tous les liens en
+                // attente d'une place : fermer l'application pendant les mesures
+                // rendait le panneau grisé au lancement suivant. `ensureActive`
+                // la fait remonter ; un simple délai dépassé dans un extracteur
+                // laisse la coroutine active et reste, lui, un échec.
+                currentCoroutineContext().ensureActive()
+                null
+            }
 
             if (outcome == null) {
                 // Une source morte est **signalée, pas masquée**. La sonde a des
@@ -233,7 +219,7 @@ class DetailsViewModel : ViewModel() {
                 // certains hôtes refusent un HEAD venu d'un contexte inhabituel.
                 // Cacher rendrait injoignable ce qui aurait peut-être marché ;
                 // griser laisse le choix tout en disant lequel prendre.
-                applyMeasure(link.url, emptyList(), playable = false)
+                mesures.publie(link.url, emptyList(), jouable = false)
                 // Retenu peu de temps, voir isMeasureFresh : la sonde a des faux
                 // négatifs, et un verdict d'échec gardé comme une mesure
                 // resterait grisé au lancement suivant sans recours visible.
@@ -241,7 +227,7 @@ class DetailsViewModel : ViewModel() {
                 return@launch
             }
             val hauteurs = outcome.second
-            applyMeasure(link.url, hauteurs, playable = true)
+            mesures.publie(link.url, hauteurs, jouable = true)
             runCatching { measureStore.put(link.url, hauteurs, playable = true) }
         }
     }
@@ -352,7 +338,12 @@ class DetailsViewModel : ViewModel() {
 
     // ── Bande-annonce ────────────────────────────────────────────────────────
 
-    private val trailerExtractor = YoutubeTrailerExtractor(ExtractorRegistry.gateway)
+    /**
+     * Construit au premier usage : son magasin de manifestes demande le dossier de
+     * cache à la plateforme, un accès disque que l'ouverture de la fiche payait sur
+     * le fil principal, bande-annonce ou non.
+     */
+    private val trailerExtractor by lazy { YoutubeTrailerExtractor(ExtractorRegistry.gateway) }
 
     private val _trailer = MutableStateFlow<TrailerState>(TrailerState.None)
     val trailer: StateFlow<TrailerState> = _trailer
@@ -863,7 +854,7 @@ class DetailsViewModel : ViewModel() {
     fun playbackAlternatives(): List<AltSource> {
         val active = _sources.value as? SourcesState.Active ?: return emptyList()
         val lang = playingLink?.language ?: return emptyList()
-        val hauteurs = _heights.value
+        val hauteurs = heights.value
         return active.links
             .filter { it.language == lang && it.url != playingLink?.url }
             .map { AltSource(url = it.url, hoster = it.hoster, height = hauteurs[it.url] ?: 0) }
@@ -882,13 +873,13 @@ class DetailsViewModel : ViewModel() {
         (_sources.value as? SourcesState.Active)?.links.orEmpty()
 
     /** Hauteurs mesurées par URL d'embed, à la même date que [playbackSourceLinks]. */
-    fun playbackSourceHeights(): Map<String, Int> = _heights.value
+    fun playbackSourceHeights(): Map<String, Int> = heights.value
 
     /** URL d'embed que la sonde a vues mortes. */
     fun playbackSourceDead(): Set<String> = deadLinks()
 
     private fun deadLinks(): Set<String> =
-        _linkStatus.value.filterValues { it == LinkStatus.DEAD }.keys
+        linkStatus.value.filterValues { it == LinkStatus.DEAD }.keys
 
     /**
      * Épisode suivant : le numéro d'après dans la saison courante, sinon le
@@ -1244,6 +1235,10 @@ class DetailsViewModel : ViewModel() {
     /** Ferme le panneau des sources (les liens chargés restent en cache). */
     fun closePanel() {
         _panelVisible.value = false
+        // Ce que le panneau vient d'apprendre part sur le disque sans attendre la
+        // fin de la fenêtre de regroupement : c'est souvent le dernier geste avant
+        // la lecture, ou avant de quitter.
+        viewModelScope.launch { runCatching { measureStore.flushPending() } }
     }
 
     /**
@@ -1271,7 +1266,7 @@ class DetailsViewModel : ViewModel() {
         // conclurait « plus rien à tenter » devant des liens qu'elle jouerait.
         val lang = streamLanguage.value.name
         val hasAlternative = active.anyLoading ||
-            nextLinkFor(active.links, preferred = lang, excluded = rejectedLinks, heights = _heights.value) != null
+            nextLinkFor(active.links, preferred = lang, excluded = rejectedLinks, heights = heights.value) != null
         if (!hasAlternative) {
             // Plus rien à tenter : sans ce retour, l'utilisateur revenait à la
             // fiche sans la moindre explication. On ouvre le panneau, qui liste
@@ -1403,7 +1398,7 @@ class DetailsViewModel : ViewModel() {
                     active.links,
                     preferred = lang,
                     excluded = tried,
-                    heights = _heights.value,
+                    heights = heights.value,
                     trust = trustNow,
                     dead = deadLinks(),
                 )
@@ -1704,7 +1699,7 @@ class DetailsViewModel : ViewModel() {
                 links,
                 preferred = lang,
                 excluded = tried,
-                heights = _heights.value,
+                heights = heights.value,
                 dead = deadLinks(),
             ) ?: return@repeat
             tried += next.url
@@ -1712,7 +1707,7 @@ class DetailsViewModel : ViewModel() {
             val stream = resolvePlayable(next, expectedMinutes) ?: return@repeat
             // Définition déjà mesurée par le panneau : pas besoin de relire le
             // master. Sinon, lue sous le même plafond que la résolution.
-            val hauteur = _heights.value[next.url]
+            val hauteur = heights.value[next.url]
                 ?: withTimeoutOrNull(LINK_ATTEMPT_TIMEOUT_MS) {
                     try {
                         streamHeights(stream).firstOrNull()

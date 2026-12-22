@@ -81,9 +81,11 @@ fun DetailsScreen(
     val inWatchlist by viewModel.inWatchlist.collectAsStateWithLifecycle()
     val resolveError by viewModel.resolveError.collectAsStateWithLifecycle()
     val resolvingUrl by viewModel.resolving.collectAsStateWithLifecycle()
-    val sourceQualities by viewModel.qualities.collectAsStateWithLifecycle()
-    val sourceHeights by viewModel.heights.collectAsStateWithLifecycle()
-    val sourceStatuses by viewModel.linkStatus.collectAsStateWithLifecycle()
+    // Sans `by` : les lire ici recomposerait toute la fiche à chaque sonde. Le
+    // `State` descend tel quel jusqu'à la ligne du panneau, seule à le lire.
+    val sourceQualities = viewModel.qualities.collectAsStateWithLifecycle()
+    val sourceHeights = viewModel.heights.collectAsStateWithLifecycle()
+    val sourceStatuses = viewModel.linkStatus.collectAsStateWithLifecycle()
     val streamLang by viewModel.streamLanguage.collectAsStateWithLifecycle()
     // Indexés par le lien d'embed dont ils sont partis : c'est la seule façon
     // de savoir **quelle ligne** allumer dans le panneau des sources.

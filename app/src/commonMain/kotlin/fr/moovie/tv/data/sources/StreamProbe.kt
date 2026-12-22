@@ -83,12 +83,41 @@ private suspend fun hlsDurationSeconds(http: HttpGateway, stream: PlayableStream
     return lisPlaylist(http, absolute, stream.headers)?.let { sumExtInf(it) }
 }
 
-private fun sumExtInf(playlist: String): Double? {
-    val total = EXTINF.findAll(playlist).mapNotNull { it.groupValues[1].toDoubleOrNull() }.sum()
-    return if (EXTINF.containsMatchIn(playlist)) total else null
+/**
+ * Somme des `#EXTINF:<secondes>` d'une playlist, ou null si elle n'en porte aucun.
+ *
+ * **Sans expression régulière, et ce n'est pas du zèle.** `Regex.findAll` de Kotlin
+ * crée un `Matcher` neuf **par occurrence**, et sur Android chaque `Matcher` recopie
+ * le texte entier dans le tas natif, que le ramasse-miettes ne voit pas grossir. Une
+ * playlist de film compte un segment toutes les quatre secondes : mesuré le
+ * 22/12/2026 sur l'émulateur mibox (API 28), 1 700 segments pour 204 Kc de texte
+ * faisaient passer le tas natif de 1 à 764 Mo, et prenaient 0,7 à 2 s de processeur.
+ * Une lecture linéaire ne copie rien. Même règle que l'ancien motif
+ * `#EXTINF:\s*([\d.]+)`, que le test compare cas par cas.
+ */
+internal fun sumExtInf(playlist: String): Double? {
+    var total = 0.0
+    var trouve = false
+    var i = playlist.indexOf(EXTINF)
+    while (i >= 0) {
+        var debut = i + EXTINF.length
+        while (debut < playlist.length && playlist[debut] in BLANCS) debut++
+        var fin = debut
+        while (fin < playlist.length && (playlist[fin] in '0'..'9' || playlist[fin] == '.')) fin++
+        if (fin > debut) {
+            trouve = true
+            // « 1.2.3 » n'est pas un nombre : ignoré, mais l'étiquette compte.
+            playlist.substring(debut, fin).toDoubleOrNull()?.let { total += it }
+        }
+        i = playlist.indexOf(EXTINF, startIndex = fin)
+    }
+    return if (trouve) total else null
 }
 
-private val EXTINF = Regex("""#EXTINF:\s*([\d.]+)""")
+private const val EXTINF = "#EXTINF:"
+
+/** Les blancs du `\s` des expressions régulières. */
+private const val BLANCS = " \t\n\u000B\u000C\r"
 
 /**
  * Qualité annoncée par un flux, ou null si illisible.

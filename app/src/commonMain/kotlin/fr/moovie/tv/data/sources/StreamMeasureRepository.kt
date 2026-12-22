@@ -30,12 +30,16 @@ private const val MAX_ENTRIES = 400
 /**
  * Fenêtre de regroupement des écritures.
  *
- * Les sondes d'une fiche aboutissent à quelques centaines de millisecondes
- * d'écart. Écrire à chacune réécrivait le fichier entier (jusqu'à 400 entrées)
- * une quinzaine de fois à l'ouverture d'une fiche ; attendre un peu laisse les
- * suivantes rejoindre la même transaction.
+ * Chaque écriture réécrit le fichier entier (jusqu'à 400 entrées). Les sondes
+ * partent trois par trois et prennent une à trois secondes chacune : une fenêtre
+ * courte n'en rattrape qu'une ou deux. Trois secondes laissent plusieurs
+ * vagues rejoindre la même transaction.
+ *
+ * Rien n'attend cette échéance quand l'écran se ferme : voir
+ * [StreamMeasureRepository.flushPending] et l'annulation dans
+ * [StreamMeasureRepository.put].
  */
-private const val FLUSH_WINDOW_MS = 750L
+private const val FLUSH_WINDOW_MS = 3_000L
 
 /**
  * Mesures apprises mais pas encore écrites.
@@ -153,27 +157,60 @@ class StreamMeasureRepository {
         try {
             delay(FLUSH_WINDOW_MS)
         } finally {
-            withContext(NonCancellable) { flush() }
+            // Seulement si **cette** mesure attend encore. Sans ce contrôle, chacune
+            // revidait le tampon à sa propre échéance, donc y compris les mesures
+            // arrivées depuis : une écriture par sonde, quelle que soit la fenêtre.
+            // Les suivantes ont leur propre échéance, rien n'est oublié.
+            videSi { PendingMeasures.entries[url] === measure }
         }
     }
 
     /**
-     * Écrit le tampon en une transaction. Le premier appelant dont la fenêtre
-     * expire emporte tout ; les suivants trouvent un tampon vide et n'écrivent
-     * rien.
+     * Écrit le tampon en une transaction, sans attendre la fin de la fenêtre.
+     *
+     * Le premier appelant emporte tout ; ceux dont la mesure est ainsi partie
+     * n'écrivent rien. Appelée aussi à la fermeture du panneau des sources.
+     *
+     * - **Non annulable** : le lot est déjà sorti du tampon, une annulation entre
+     *   les deux le perdrait.
+     * - **Hors du fil de l'appelant** : DataStore exécute la transformation dans le
+     *   contexte de celui qui l'appelle, donc l'encodage du lot et l'élagage des
+     *   400 entrées tournaient sur le fil de l'interface.
+     * - **Le lot revient dans le tampon si l'écriture échoue** (disque plein), pour
+     *   que la suivante le retente. Une mesure plus récente du même lien prime.
      */
-    private suspend fun flush() {
-        PendingMeasures.flushLock.withLock {
-            val batch = PendingMeasures.lock.withLock {
-                PendingMeasures.entries.toMap().also { PendingMeasures.entries.clear() }
-            }
-            if (batch.isEmpty()) return
-            store.edit { prefs ->
-                batch.forEach { (url, measure) ->
-                    prefs[stringPreferencesKey(ENTRY_PREFIX + url)] = json.encodeToString(measure)
-                    prefs[longPreferencesKey(STAMP_PREFIX + url)] = measure.savedAt
+    suspend fun flushPending() = videSi { true }
+
+    /**
+     * Vide le tampon si [encoreUtile], évalué **sous les verrous**, au moment même
+     * où le lot serait pris. Vérifié avant d'attendre son tour, il était périmé à
+     * l'arrivée : des sondes échues ensemble écrivaient chacune ce qui s'était
+     * accumulé pendant l'écriture de la précédente.
+     */
+    private suspend fun videSi(encoreUtile: () -> Boolean) {
+        withContext(NonCancellable + Dispatchers.Default) {
+            PendingMeasures.flushLock.withLock {
+                val batch = PendingMeasures.lock.withLock {
+                    if (!encoreUtile()) return@withLock emptyMap()
+                    PendingMeasures.entries.toMap().also { PendingMeasures.entries.clear() }
                 }
-                prune(prefs)
+                if (batch.isEmpty()) return@withLock
+                try {
+                    store.edit { prefs ->
+                        batch.forEach { (url, measure) ->
+                            prefs[stringPreferencesKey(ENTRY_PREFIX + url)] = json.encodeToString(measure)
+                            prefs[longPreferencesKey(STAMP_PREFIX + url)] = measure.savedAt
+                        }
+                        prune(prefs)
+                    }
+                } catch (e: Throwable) {
+                    PendingMeasures.lock.withLock {
+                        batch.forEach { (url, measure) ->
+                            if (url !in PendingMeasures.entries) PendingMeasures.entries[url] = measure
+                        }
+                    }
+                    throw e
+                }
             }
         }
     }

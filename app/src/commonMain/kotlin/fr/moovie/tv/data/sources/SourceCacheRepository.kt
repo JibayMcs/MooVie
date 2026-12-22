@@ -2,6 +2,7 @@ package fr.moovie.tv.data.sources
 
 import fr.moovie.tv.shared.maintenantMs
 import fr.moovie.tv.core.sources.model.EmbedLink
+import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
@@ -10,7 +11,9 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import fr.moovie.tv.core.sources.usecase.isCacheComplete
 import fr.moovie.tv.core.sources.usecase.isProviderFailing
 import fr.moovie.tv.data.store.preferencesStore
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import fr.moovie.tv.shared.appBuildId
@@ -128,6 +131,11 @@ private data class CachedSources(
  * Objectif : au retour sur une fiche déjà consultée, afficher les sources
  * immédiatement au lieu de réinterroger les trois providers. Le flux jouable,
  * lui, est toujours ré-extrait au moment de lire.
+ *
+ * Lectures et écritures s'exécutent sur `Dispatchers.Default`, quel que soit
+ * l'appelant : le JSON d'une fiche porte toute sa liste de liens, et DataStore
+ * exécute la transformation d'un `edit` dans le contexte de celui qui l'appelle,
+ * ici le fil de l'interface.
  */
 class SourceCacheRepository {
 
@@ -142,7 +150,12 @@ class SourceCacheRepository {
      * ou quand l'utilisateur en réactive un : resservir l'entrée telle quelle
      * masquerait le nouveau catalogue pendant toute la durée de vie du cache.
      */
-    suspend fun get(key: String, expectedProviders: Set<String> = emptySet()): List<EmbedLink>? {
+    suspend fun get(
+        key: String,
+        expectedProviders: Set<String> = emptySet(),
+    ): List<EmbedLink>? = withContext(Dispatchers.Default) { lis(key, expectedProviders) }
+
+    private suspend fun lis(key: String, expectedProviders: Set<String>): List<EmbedLink>? {
         if (key.isBlank()) return null
         val prefs = store.data.first()
         val raw = prefs[stringPreferencesKey(ENTRY_PREFIX + key)] ?: return null
@@ -156,6 +169,11 @@ class SourceCacheRepository {
         val failing = if (expectedProviders.isEmpty()) emptySet() else failingIn(prefs)
         if (!isCacheComplete(entry.providers, expectedProviders, failing)) return null
         return entry.links.ifEmpty { null }
+    }
+
+    /** Seule porte des écritures : c'est elle qui garantit l'exécution hors du fil appelant. */
+    private suspend fun ecris(bloc: (MutablePreferences) -> Unit) {
+        withContext(Dispatchers.Default) { store.edit { bloc(it) } }
     }
 
     /** Catalogues actuellement en panne répétée, lus dans [prefs]. */
@@ -179,7 +197,7 @@ class SourceCacheRepository {
     suspend fun recordProviderOutcomes(answered: Set<String>, failed: Set<String>) {
         if (answered.isEmpty() && failed.isEmpty()) return
         val now = maintenantMs()
-        store.edit { prefs ->
+        ecris { prefs ->
             answered.forEach { name ->
                 prefs.remove(intPreferencesKey(FAIL_COUNT_PREFIX + name))
                 prefs.remove(longPreferencesKey(FAIL_AT_PREFIX + name))
@@ -201,7 +219,7 @@ class SourceCacheRepository {
      */
     suspend fun put(key: String, links: List<EmbedLink>, providers: Set<String> = emptySet()) {
         if (key.isBlank() || links.isEmpty()) return
-        store.edit { prefs ->
+        ecris { prefs ->
             prefs[stringPreferencesKey(ENTRY_PREFIX + key)] = json.encodeToString(
                 CachedSources(links, maintenantMs(), providers.sorted(), appBuildId),
             )
@@ -216,7 +234,7 @@ class SourceCacheRepository {
      */
     suspend fun invalidate(key: String) {
         if (key.isBlank()) return
-        store.edit {
+        ecris {
             it.remove(stringPreferencesKey(ENTRY_PREFIX + key))
             it.remove(longPreferencesKey(STAMP_PREFIX + key))
         }
@@ -228,7 +246,7 @@ class SourceCacheRepository {
      * repartir d'une page blanche.
      */
     suspend fun clear() {
-        store.edit { prefs ->
+        ecris { prefs ->
             prefs.asMap().keys
                 .filter {
                     it.name.startsWith(ENTRY_PREFIX) || it.name.startsWith(STAMP_PREFIX) ||
@@ -244,7 +262,7 @@ class SourceCacheRepository {
     }
 
     /** Garde les [MAX_ENTRIES] entrées les plus récentes, sans décoder de JSON. */
-    private fun prune(prefs: androidx.datastore.preferences.core.MutablePreferences) {
+    private fun prune(prefs: MutablePreferences) {
         val map = prefs.asMap()
         val stamps = map.filterKeys { it.name.startsWith(ENTRY_PREFIX) }
             .keys.associate { k ->

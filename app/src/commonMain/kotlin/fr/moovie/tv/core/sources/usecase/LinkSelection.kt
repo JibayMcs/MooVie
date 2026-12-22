@@ -9,13 +9,16 @@ import fr.moovie.tv.core.sources.model.EmbedLink
  */
 internal fun normalizedLinkUrl(url: String): String {
     val sansFragment = url.trim().substringBefore('#')
-    val m = Regex("^([A-Za-z][A-Za-z0-9+.-]*://[^/?]*)(.*)$").find(sansFragment)
+    val m = ORIGINE_ET_RESTE.find(sansFragment)
         ?: return sansFragment.trimEnd('/')
     val reste = m.groupValues[2]
     val chemin = reste.substringBefore('?').trimEnd('/')
     val requete = if ('?' in reste) "?" + reste.substringAfter('?') else ""
     return m.groupValues[1].lowercase() + chemin + requete
 }
+
+/** Compilé une fois : il l'était pour chaque lien, à chaque catalogue qui répondait. */
+private val ORIGINE_ET_RESTE = Regex("^([A-Za-z][A-Za-z0-9+.-]*://[^/?]*)(.*)$")
 
 /**
  * Retire les liens qui désignent la même URL (normalisée) en gardant le

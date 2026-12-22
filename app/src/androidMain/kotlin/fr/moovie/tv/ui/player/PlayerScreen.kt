@@ -2168,13 +2168,17 @@ private fun PlayerScreenContent(
                 onDismiss = { dialog = null },
             )
             PlayerDialogKind.SOURCES -> PlayerSourcesDialog(
-                sections = sourcePickerSections(
-                    links = sourceLinks,
-                    heights = sourceHeights,
-                    dead = sourceDead,
-                    currentUrl = activeSource.url,
-                    preferred = activeSource.language,
-                ),
+                // Mémorisé : l'écran du lecteur se recompose à chaque avancée de
+                // la position, et reclassait toutes les sources à chaque fois.
+                sections = remember(sourceLinks, sourceHeights, sourceDead, activeSource) {
+                    sourcePickerSections(
+                        links = sourceLinks,
+                        heights = sourceHeights,
+                        dead = sourceDead,
+                        currentUrl = activeSource.url,
+                        preferred = activeSource.language,
+                    )
+                },
                 switchingUrl = switchingUrl,
                 failed = switchFailed,
                 onPick = { switchSource(it) },
