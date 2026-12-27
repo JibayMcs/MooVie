@@ -2,6 +2,7 @@ package fr.moovie.tv.data.net
 
 import fr.moovie.tv.data.sources.ClientExtraction
 import fr.moovie.tv.data.sources.ExtractorRegistry
+import fr.moovie.tv.data.sources.avecJetonDuParent
 import okhttp3.Request
 import java.io.BufferedOutputStream
 import java.io.OutputStream
@@ -578,7 +579,7 @@ internal class LocalStreamProxy(
         val base = runCatching { URI(baseUrl) }.getOrNull() ?: return body
         fun proxied(raw: String): String {
             val absolute = runCatching { base.resolve(raw).toString() }.getOrDefault(raw)
-            return localPath(absolute)
+            return localPath(avecJetonDuParent(baseUrl, absolute))
         }
         return body.lineSequence().joinToString("\n") { line ->
             when {

@@ -1,5 +1,6 @@
 package fr.moovie.tv.data.download
 
+import fr.moovie.tv.data.sources.avecJetonDuParent
 import fr.moovie.tv.data.sources.resoudreRelatif
 
 /**
@@ -176,5 +177,5 @@ object HlsPlaylist {
      * faire tomber tout le téléchargement pour un segment mal formé.
      */
     private fun resolve(baseUrl: String, reference: String): String =
-        resoudreRelatif(baseUrl, reference) ?: reference
+        resoudreRelatif(baseUrl, reference)?.let { avecJetonDuParent(baseUrl, it) } ?: reference
 }

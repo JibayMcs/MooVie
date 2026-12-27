@@ -80,7 +80,7 @@ private suspend fun hlsDurationSeconds(http: HttpGateway, stream: PlayableStream
     val absolute = if (variant.startsWith("http")) variant
     else stream.url.substringBefore('?').substringBeforeLast('/') + "/" + variant
 
-    return lisPlaylist(http, absolute, stream.headers)?.let { sumExtInf(it) }
+    return lisPlaylist(http, avecJetonDuParent(stream.url, absolute), stream.headers)?.let { sumExtInf(it) }
 }
 
 /**

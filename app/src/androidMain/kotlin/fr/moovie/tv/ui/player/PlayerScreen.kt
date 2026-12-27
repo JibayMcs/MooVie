@@ -72,6 +72,7 @@ import androidx.media3.common.Player
 import androidx.media3.common.Tracks
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.ResolvingDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
@@ -101,6 +102,8 @@ import fr.moovie.tv.data.intro.IntroDbRepository
 import androidx.lifecycle.viewmodel.compose.viewModel
 import fr.moovie.tv.data.intro.IntroMedia
 import fr.moovie.tv.data.settings.ScreensaverDelay
+import fr.moovie.tv.data.sources.avecJetonDuParent
+import java.util.concurrent.atomic.AtomicReference
 import fr.moovie.tv.data.settings.SettingsRepository
 import fr.moovie.tv.data.watch.WatchProgressRepository
 import fr.moovie.tv.data.watch.shouldSaveProgress
@@ -387,6 +390,10 @@ private fun PlayerScreenContent(
             if (headers.isNotEmpty()) setDefaultRequestProperties(headers)
         }
     }
+    // Le flux ouvert, posé en même temps que les en-têtes : un CDN refuse la
+    // variante et les segments sans le jeton du master (voir avecJetonDuParent).
+    // Atomique, car lu par les fils de chargement d'ExoPlayer.
+    val fluxOuvert = remember { AtomicReference(streamUrl) }
     // Lus par des effets qui survivent à un changement de média (sortie du
     // lecteur, boucle de suivi) : la valeur du moment, pas celle du premier
     // affichage. Sans effet tant qu'Android recrée l'écran à chaque épisode,
@@ -414,7 +421,16 @@ private fun PlayerScreenContent(
             // cassaient sur un ClassCastException (FileURLConnection vers
             // HttpURLConnection), ce que le lecteur signalait comme un flux mort.
             .setMediaSourceFactory(
-                DefaultMediaSourceFactory(DefaultDataSource.Factory(context, httpFactory)),
+                DefaultMediaSourceFactory(
+                    DefaultDataSource.Factory(
+                        context,
+                        ResolvingDataSource.Factory(httpFactory) { spec ->
+                            val demandee = spec.uri.toString()
+                            val signee = avecJetonDuParent(fluxOuvert.get(), demandee)
+                            if (signee == demandee) spec else spec.withUri(android.net.Uri.parse(signee))
+                        },
+                    ),
+                ),
             )
             .setSeekBackIncrementMs(PLAYER_SEEK_STEP_MS)
             .setSeekForwardIncrementMs(PLAYER_SEEK_STEP_MS)
@@ -713,6 +729,7 @@ private fun PlayerScreenContent(
         // Les en-têtes de **ce** flux : la fabrique est retenue une fois pour
         // toutes, et ceux du premier flux ne valent pas pour un autre hébergeur.
         httpFactory.setDefaultRequestProperties(headers)
+        fluxOuvert.set(streamUrl)
         // Simple préférence : un choix manuel de piste (override) la devance.
         // Écrite à chaque flux, null compris : le lecteur est réutilisé d'un
         // média à l'autre, et sans cela la langue du flux précédent (VO « en »)
@@ -797,6 +814,7 @@ private fun PlayerScreenContent(
      */
     fun remonterFlux(stream: PlayableStream, atMs: Long) {
         httpFactory.setDefaultRequestProperties(stream.headers)
+        fluxOuvert.set(stream.url)
         // La langue du nouveau flux, null compris : celle du flux d'origine ne
         // vaut pas pour une autre source.
         player.applyPreferredAudioLanguage(stream.audioLanguage)
