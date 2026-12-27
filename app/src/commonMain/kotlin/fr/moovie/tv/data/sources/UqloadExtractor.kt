@@ -25,11 +25,15 @@ class UqloadExtractor(private val http: HttpGateway) : SourceExtractor {
     override suspend fun extract(link: EmbedLink): PlayableStream? = withContext(dispatcherEs) {
         val validated = normalizeEmbedUrl(link.url) ?: return@withContext null
         val origin = siteOrigin(validated) ?: return@withContext null
-        // On tente l'URL embed puis sa variante sans `/embed-` (page directe).
+        // On tente l'URL embed puis sa variante sans `/embed-` (page directe). C'est
+        // la vidéo trouvée qui arrête la recherche, pas la page reçue : un embed que
+        // son auteur réserve à certains sites répond 200 avec « Video embed
+        // restricted for this domain » (27/12/2026), et la page directe, publique,
+        // n'était alors jamais lue.
         val candidates = listOf(validated, validated.replace("/embed-", "/"))
 
-        val html = candidates.firstNotNullOfOrNull { url ->
-            http.getBody(
+        val media = candidates.firstNotNullOfOrNull { url ->
+            val html = http.getBody(
                 url,
                 mapOf(
                     "User-Agent" to Ua.BROWSER,
@@ -37,13 +41,12 @@ class UqloadExtractor(private val http: HttpGateway) : SourceExtractor {
                     "Referer" to "$origin/",
                     "Origin" to origin,
                 ),
-            )
+            ) ?: return@firstNotNullOfOrNull null
+            // Deux formulations de fichier supprimé : l'ancienne, et celle que sert
+            // l'alias .cx depuis le 08/12/2026 (« …as it expired or has been deleted »).
+            if (SUPPRIME.any { it in html }) return@withContext null
+            extractMediaUrl(html)
         } ?: return@withContext null
-
-        // Deux formulations de fichier supprimé : l'ancienne, et celle que sert
-        // l'alias .cx depuis le 08/12/2026 (« …as it expired or has been deleted »).
-        if (SUPPRIME.any { it in html }) return@withContext null
-        val media = extractMediaUrl(html) ?: return@withContext null
         val isHls = media.contains(".m3u8", ignoreCase = true)
 
         PlayableStream(
