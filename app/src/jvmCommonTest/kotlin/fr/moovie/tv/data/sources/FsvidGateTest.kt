@@ -4,7 +4,9 @@ import fr.moovie.tv.core.sources.model.EmbedLink
 import fr.moovie.tv.core.sources.port.HttpGateway
 import fr.moovie.tv.core.sources.port.HttpRequest
 import fr.moovie.tv.core.sources.port.HttpResponse
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.runTest
 import kotlin.test.BeforeTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -12,6 +14,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlin.time.Duration
 import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.seconds
 
@@ -151,5 +154,32 @@ class FsvidGateTest {
         FsvidGate.reset()
         val f = assertNotNull(FsvidExtractor(http).extract(EmbedLink(url = "https://fsvid.lol/embed-x.html", hoster = "fsvid")))
         assertEquals(master, f.url)
+    }
+
+    /** Une porte qui répond, mais seulement après [attente] (temps virtuel). */
+    private class PorteLente(val attente: Duration, val corps: String) : HttpGateway {
+        var appels = 0
+        override suspend fun fetch(request: HttpRequest): HttpResponse {
+            appels++
+            delay(attente)
+            return HttpResponse(status = 200, url = request.url, body = corps)
+        }
+    }
+
+    @Test
+    fun `sans porte dans la page, une porte muette ne coute que deux secondes`() = runTest {
+        val porte = PorteLente(60.seconds, "")
+        assertNull(FsvidGate.key(porte, page, preferVidzy = true))
+        assertEquals(FsvidGate.OPTIONAL_GATE_TIMEOUT.inWholeMilliseconds, testScheduler.currentTime)
+        // Échec retenu : le lien suivant sans porte n'attend pas du tout.
+        assertNull(FsvidGate.key(porte, page, preferVidzy = true))
+        assertEquals(1, porte.appels)
+    }
+
+    @Test
+    fun `un echec bref ne prive pas de cle la page qui l'exige`() = runTest {
+        val porte = PorteLente(3.seconds, """{"ok":1,"gk":"$key"}""")
+        assertNull(FsvidGate.key(porte, page, preferVidzy = true))
+        assertEquals(key, FsvidGate.key(porte, pageVidzyAvecPorte, preferVidzy = true))
     }
 }

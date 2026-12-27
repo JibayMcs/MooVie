@@ -72,8 +72,21 @@ object FsvidGate {
     private val GATE_CALL_TIMEOUT = 4.seconds
     /** Plafond de l'ensemble des portes d'une même clé (au plus trois appels). */
     private val GATE_TOTAL_TIMEOUT = 8.seconds
+    /**
+     * Le même plafond quand la page ne désigne **aucune** porte : la clé n'est alors
+     * qu'une précaution. Le 27/12/2026, les deux portes étaient mortes, et les huit
+     * secondes d'attente mangeaient le délai accordé au lien (neuf) : une vidéo
+     * vivante, lisible sans clé, s'affichait « ne répond pas ».
+     */
+    internal val OPTIONAL_GATE_TIMEOUT = 2.seconds
 
-    private class Cached(val value: String?, val at: TimeSource.Monotonic.ValueTimeMark, val ttl: Duration)
+    /** [bref] : échec constaté sous [OPTIONAL_GATE_TIMEOUT], qui ne vaut pas pour une page à porte. */
+    private class Cached(
+        val value: String?,
+        val at: TimeSource.Monotonic.ValueTimeMark,
+        val ttl: Duration,
+        val bref: Boolean,
+    )
 
     private var cached: Cached? = null
     private val lock = Mutex()
@@ -134,10 +147,11 @@ object FsvidGate {
      * résultat est le même, et la dernière écriture gagne.
      */
     suspend fun key(http: HttpGateway, html: String, preferVidzy: Boolean): String? {
+        val exigee = requiresKey(html)
         lock.withLock {
-            cached?.takeIf { it.at.elapsedNow() < it.ttl }?.let { return it.value }
+            cached?.takeIf { it.at.elapsedNow() < it.ttl && !(exigee && it.bref) }?.let { return it.value }
         }
-        val found = withTimeoutOrNull(GATE_TOTAL_TIMEOUT) {
+        val found = withTimeoutOrNull(if (exigee) GATE_TOTAL_TIMEOUT else OPTIONAL_GATE_TIMEOUT) {
             var trouvee: String? = null
             for (gate in gateUrls(html, preferVidzy)) {
                 trouvee = parseKey(
@@ -159,7 +173,12 @@ object FsvidGate {
             trouvee
         }
         lock.withLock {
-            cached = Cached(found, TimeSource.Monotonic.markNow(), found?.let(::lifetime) ?: RETRY_AFTER)
+            cached = Cached(
+                value = found,
+                at = TimeSource.Monotonic.markNow(),
+                ttl = found?.let(::lifetime) ?: RETRY_AFTER,
+                bref = found == null && !exigee,
+            )
         }
         return found
     }
