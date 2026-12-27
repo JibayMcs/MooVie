@@ -257,7 +257,6 @@ class DomainHealthProbeTest {
         val DOMAINES_COMPILES: Map<String, List<String>> = mapOf(
             "swiftflow" to SwiftFlowProvider.BASES_CONNUES,
             "purstream" to listOf(PurStreamProvider.API_BASE),
-            "nakios" to listOf(NakiosProvider.API_BASE),
             "fstream" to listOf(FstreamProvider.BASE),
             "animesama" to listOf(AnimeSamaProvider.BASE),
             "cinestream" to listOf(CinestreamProvider.BASE),

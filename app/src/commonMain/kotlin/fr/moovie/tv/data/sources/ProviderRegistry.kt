@@ -27,9 +27,6 @@ object ProviderRegistry {
         // Rend le fichier lui-même plutôt qu'un embed à désobfusquer : rien à
         // casser au prochain changement de format, d'où sa place juste après.
         SwiftFlowProvider(ExtractorRegistry.gateway),
-        // MP4 directs, indexés par id TMDB : VF le plus souvent, d'autres langues
-        // admises si l'API les déclare. Rien à désobfusquer.
-        NakiosProvider(ExtractorRegistry.gateway),
         FstreamProvider(ExtractorRegistry.gateway),
         AnimeSamaProvider(ExtractorRegistry.gateway),
         // Dramas asiatiques en VOSTFR (ajouté le 09/12/2026) : la langue est lue
@@ -85,7 +82,7 @@ object ProviderRegistry {
         //
         // Seul catalogue dédié à la VO depuis : vixsrc, indexé par id TMDB, sans
         // jeton ni Turnstile ; la VO y est la piste audio dans la langue
-        // originale TMDB (PurStream et Nakios en servent aussi).
+        // originale TMDB (PurStream en sert aussi).
         VixsrcProvider(ExtractorRegistry.gateway),
         // Essayés le 09/12/2026 depuis une connexion ordinaire, et **écartés** :
         //  - cpasmal : recherche derrière un défi Cloudflare (403 « Just a

@@ -155,7 +155,6 @@ internal fun echecsVersJson(resume: Map<String, Map<String, Int>>): String =
 internal val CONSTRUCTEURS_CATALOGUES: List<(HttpGateway) -> SourceProvider> = listOf(
     { http -> PurStreamProvider(http) },
     { http -> SwiftFlowProvider(http) },
-    { http -> NakiosProvider(http) },
     { http -> FstreamProvider(http) },
     { http -> AnimeSamaProvider(http) },
     { http -> VoirDramaProvider(http) },
